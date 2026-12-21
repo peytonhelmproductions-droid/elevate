@@ -1,0 +1,95 @@
+// A quick health check. Starts the CRM on this computer with a throwaway database, walks through the things that
+// must never break (sign up, inquiry form, workflows, a client's portal link, logging in), then stops.
+// Run it with: npm run check     Run it before every deploy.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const PORT = 8791, B = `http://127.0.0.1:${PORT}`, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-check-'));
+const WIN = process.platform === 'win32';
+const dev = spawn('npx', ['wrangler', 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', dir, '--test-scheduled', '--show-interactive-dev-session=false'], { stdio: ['ignore', 'pipe', 'pipe'], shell: WIN, detached: !WIN });
+let log = ''; dev.stdout.on('data', d => { log += d; }); dev.stderr.on('data', d => { log += d; });
+// Stop the test server and everything it started, so the next run finds the port free.
+const stop = code => { try { if (WIN) spawn('taskkill', ['/pid', String(dev.pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-dev.pid, 'SIGTERM'); } catch (e) { /* already stopped */ } try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* leave it */ } process.exit(code); };
+const J = { 'Content-Type': 'application/json', 'X-CRM': '1' };
+let cookie = '', n = 0;
+const req = async (method, url, body, extra) => { const r = await fetch(B + url, { method, headers: { ...J, ...(cookie ? { cookie } : {}), ...extra }, body: body ? JSON.stringify(body) : undefined, redirect: 'manual' }); const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch (e) { json = null; } return { status: r.status, json, text, headers: r.headers }; };
+const ok = (cond, what) => { n++; if (!cond) { console.error(`\nFAILED: ${what}\n\nLast lines from the server:\n${log.split('\n').slice(-15).join('\n')}`); stop(1); } console.log('  ok  ' + what); };
+try {
+  try { await fetch(B + '/healthz'); console.error(`Something is already running on port ${PORT}. Close it and run the check again.`); stop(1); } catch (e) { /* good: the port is free */ }
+  for (let i = 0; i < 90; i++) { try { if ((await fetch(B + '/healthz')).ok) break; } catch (e) { /* still starting */ } await new Promise(r => setTimeout(r, 1000)); if (i === 89) ok(false, 'the CRM starts'); }
+  const hz = (await req('GET', '/healthz')).json; ok(hz.ok === true && /^\d+\.\d+\.\d+$/.test(hz.version || ''), `the CRM starts (version ${hz.version})`);
+  for (const p of ['/login', '/js/core.js', '/css/app.css']) ok((await req('GET', p)).status === 200, `page loads: ${p}`);
+  ok((await req('GET', '/api/signup-open')).json.first === true, 'a new install offers "Create your studio"');
+  const su = await req('POST', '/api/signup', { studio: 'Check Studio', name: 'Check Owner', email: 'owner@check.test', password: 'a-long-check-password', tz: 'America/Chicago' });
+  ok(su.status === 200, 'creating the studio works'); cookie = (su.headers.get('set-cookie') || '').split(';')[0];
+  ok((await req('GET', '/api/signup-open')).json.open === false, 'sign-ups close after the first studio');
+  let st = (await req('GET', '/api/state')).json;
+  ok(st && st.docs.settings.v.studio.name === 'Check Studio' && st.docs.settings.v.studio.tz === 'America/Chicago' && st.docs.projects.v.length === 0, 'the studio starts empty, in its own time zone');
+  ok(st.docs.workflows.v.length > 0 && st.docs.workflows.v.every(w => !w.active), 'a new studio starts with every workflow switched off');
+  { const w1 = st.docs.workflows.v.find(w => w.trigger.type === 'lead_created'), vs = Object.fromEntries(Object.entries(st.docs).map(([k, d]) => [k, d.ver]));
+    await req('POST', '/api/sync', { vers: vs, docs: {}, patch: { workflows: { put: [{ b: w1, v: { ...w1, active: true } }], del: [] } } }); }
+  const form = st.docs.forms.v.find(f => f.kind === 'lead'); ok(form && form.token, 'the inquiry form has a public link');
+  const pub = await req('GET', '/api/public/form/' + form.token); ok(pub.status === 200 && pub.json.form.fields.length > 0, 'the inquiry form opens without a login');
+  const future = new Date(Date.now() + 200 * 864e5).toISOString().slice(0, 10), answers = {};
+  for (const f of pub.json.form.fields) answers[f.id] = f.type === 'email' ? 'sam@checkstudio.net' : f.type === 'date' ? future : f.type === 'select' ? (f.options || [''])[0] : f.type === 'checkbox' ? true : f.type === 'number' ? '100' : f.type === 'phone' ? '555-0100' : 'Sam and Alex';
+  const stamp = pub.json.stamp; ok((await req('POST', '/api/public/form/' + form.token, { answers })).status === 400, 'a form sent without loading the page first is refused');
+  ok((await req('POST', '/api/public/form/' + form.token, { answers, stamp })).status === 200, 'a form sent faster than a person can type is quietly ignored');
+  await new Promise(r => setTimeout(r, 1600));
+  ok((await req('POST', '/api/public/form/' + form.token, { answers, stamp })).status === 200, 'a visitor can send an inquiry');
+  ok((await req('POST', '/api/public/form/' + form.token, { answers, stamp, website_url: 'spam' })).status === 200, 'spam bots are quietly ignored');
+  ok((await req('POST', '/api/public/form/' + form.token, { answers, stamp })).status === 200, 'the same person can send the form again');
+  // Opening the app only reads, so the automations are run the way they run for real: by the every-minute job.
+  ok((await fetch(`${B}/__scheduled?cron=*+*+*+*+*`)).ok, 'the every-minute automation runs');
+  st = (await req('GET', '/api/state')).json; const p = st.docs.projects.v[0];
+  ok(st.docs.projects.v.length === 1 && p.portalToken, 'the inquiry became one lead with its own portal link, however many times it was sent');
+  ok(st.docs.messages.v.some(m => m.dir === 'out'), 'the automatic reply was written');
+  const portal = await req('GET', '/api/public/portal/' + p.portalToken); ok(portal.status === 200 && portal.json.state.projects.length === 1, "the client's portal link opens");
+  ok((await req('GET', '/api/public/portal/' + p.portalToken.slice(0, -2) + 'zz')).status === 404, 'a wrong link is refused');
+  const me = st.me, book = await req('GET', '/api/public/book/' + me.studio.slug); ok(book.status === 200 && book.json.state.settings.sessionTypes.length > 0 && book.json.state.projects.length === 0, 'the booking page opens and shows no client details');
+  ok((await req('POST', '/api/sync', { vers: {}, docs: {} }, { 'X-CRM': '0' })).status === 403, 'requests from other sites are refused');
+  // saving one record at a time: change one project the way a browser does, while the server's copy has moved on
+  const stale = { ...st.docs.projects.v[0] }, vers = Object.fromEntries(Object.entries(st.docs).map(([k, d]) => [k, d.ver]));
+  const second = { ...answers }; for (const f of pub.json.form.fields) if (f.type === 'email') second[f.id] = 'jo@checkstudio.net';
+  ok((await req('POST', '/api/public/form/' + form.token, { answers: second, stamp })).status === 200, 'a second inquiry arrives');
+  const sv = await req('POST', '/api/sync', { vers, docs: {}, patch: { projects: { put: [{ b: stale, v: { ...stale, notes: 'Saved from a browser' } }], del: [] } } });
+  st = (await req('GET', '/api/state')).json;
+  ok(sv.status === 200 && st.docs.projects.v.length === 2 && st.docs.projects.v.find(x => x.id === p.id).notes === 'Saved from a browser', 'a change saved from a browser and a change on the server are both kept');
+  ok((await req('POST', '/api/backup', {})).json.backups.length >= 1, 'a backup can be made');
+  const bk = (await req('GET', '/api/status')).json; ok(bk.version === hz.version && bk.backups.length >= 1 && bk.cronAt, 'the status page reports the version, backups and that automations ran');
+  ok((await req('POST', `/api/backup/${bk.backups[0].day}/restore`, {})).status === 200 && (await req('GET', '/api/state')).json.docs.projects.v.length === 2, 'a backup can be restored');
+  ok((await fetch(B + '/api/state')).headers.get('cache-control') === 'no-store', 'answers that hold data are never cached');
+  ok((await req('POST', `/api/public/portal/${p.portalToken}/tip`, { amount: 50 })).status === 400, 'a tip is refused until the owner connects Stripe and switches tips on');
+  ok((await req('GET', '/api/public/vendor/' + p.portalToken)).status === 404, 'the day-of page stays closed until the owner switches it on');
+  ok(book.json.state.settings.availability.hoursSet === false && st.docs.packages.v.every(k => k.example === true), 'a new studio gives out no booking times and marks its packages as examples until the owner sets them');
+  ok((await req('GET', '/js/sun.js')).status === 200 && (await fetch(B + '/data/zips.bin')).status === 200, 'the sunset maths and the ZIP table are in place');
+  { // tutorial videos: a phone asks for one piece of the file at a time, and gets exactly that piece
+    const whole = await fetch(B + '/help-video/tour.mp4'), all = new Uint8Array(await whole.arrayBuffer());
+    const part = await fetch(B + '/help-video/tour.mp4', { headers: { Range: 'bytes=100-299' } }), bytes = new Uint8Array(await part.arrayBuffer());
+    const tail = await fetch(B + '/help-video/tour.mp4', { headers: { Range: 'bytes=-50' } }), past = await fetch(B + '/help-video/tour.mp4', { headers: { Range: 'bytes=99999999-' } });
+    ok(whole.status === 200 && all.length > 100000 && whole.headers.get('accept-ranges') === 'bytes' && part.status === 206 && bytes.length === 200 && part.headers.get('content-range') === `bytes 100-299/${all.length}` && bytes.every((v, i) => v === all[100 + i]) && tail.status === 206 && (await tail.arrayBuffer()).byteLength === 50 && past.status === 416
+      && (await fetch(B + '/help-video/nothere.mp4')).status === 404 && (await fetch(B + '/help-video/..%2Fapp.html')).status === 404, 'a tutorial video is sent in the pieces a phone asks for'); }
+  { // how updates arrive: a folder install says so, and a one-click copy on GitHub is recognised from Cloudflare's build without keeping its sign-in token
+    const { buildInfo } = await import('./build-info.mjs'), fsx = await import('node:fs'), os = await import('node:os'), pth = await import('node:path');
+    const job = fsx.readFileSync(new URL('../.github/workflows/update-elevate.yml', import.meta.url), 'utf8'), spare = fsx.readFileSync(new URL('./update-elevate.yml', import.meta.url), 'utf8');
+    const tmp = fsx.mkdtempSync(pth.join(os.tmpdir(), 'crm-copy-')); fsx.mkdirSync(pth.join(tmp, '.git')); fsx.mkdirSync(pth.join(tmp, 'scripts')); fsx.writeFileSync(pth.join(tmp, 'scripts/update-elevate.yml'), spare);
+    fsx.writeFileSync(pth.join(tmp, '.git/config'), '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://x-access-token:ghs_NOTAREALTOKEN123@github.com/some-studio/my-elevate.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n');
+    const copy = buildInfo(tmp, { WORKERS_CI: '1', WORKERS_CI_BRANCH: 'main' }), folder = buildInfo(tmp, {}), src = (fsx.writeFileSync(pth.join(tmp, '.git/config'), '[remote "origin"]\n\turl = https://github.com/peytonbh716/elevate-studio\n'), buildInfo(tmp, { WORKERS_CI: '1' }));
+    fsx.rmSync(tmp, { recursive: true, force: true });
+    const stg = (await req('GET', '/api/status')).json.git || {};
+    ok(job === spare && copy.ci && copy.repo === 'some-studio/my-elevate' && copy.auto === false && copy.flow === job && !/ghs_|x-access-token/.test(JSON.stringify(copy)) && folder.repo === '' && src.repo === '' && stg.ci === false && stg.copy === false && stg.on === false,
+      'Status can tell a one-click copy from a folder install, and keeps no sign-in token from the build'); }
+  { const a = (await req('GET', '/api/vers')).json, st2 = (await req('GET', '/api/state')).json, b = (await req('GET', '/api/vers')).json;
+    ok(a && a.vers && a.vers.projects === st2.docs.projects.ver && a.vers.settings === st2.docs.settings.ver && JSON.stringify(a.vers) === JSON.stringify(b.vers), 'opening the app only reads: nothing on the server changes'); }
+  { // a studio's own font file: only real font bytes are kept, and it comes back as a font, as a download, from this address only
+    const up = body => fetch(B + '/api/assets', { method: 'POST', headers: { 'Content-Type': 'font/woff2', 'X-CRM': '1', cookie }, body }).then(async r => ({ status: r.status, json: await r.json().catch(() => ({})) }));
+    const bad = await up(Buffer.from('<html><script>alert(1)</script></html> padding')), good = await up(Buffer.concat([Buffer.from('wOF2'), Buffer.alloc(60, 1)]));
+    const got = good.json.url ? await fetch(B + good.json.url) : null, csp = (await fetch(B + '/login')).headers.get('content-security-policy') || '';
+    ok(bad.status === 400 && good.status === 200 && got && got.headers.get('content-type') === 'font/woff2' && /attachment/.test(got.headers.get('content-disposition') || '') && got.headers.get('x-content-type-options') === 'nosniff' && /font-src 'self' https:\/\/fonts\.gstatic\.com;/.test(csp) && /script-src 'self';/.test(csp), 'an uploaded font must be a real font file, and pages load fonts from here and Google only'); }
+  cookie = ''; ok((await req('GET', '/api/state')).status === 401 && (await req('GET', '/api/vers')).status === 401, 'data needs a login');
+  ok((await req('POST', '/api/login', { email: 'owner@check.test', password: 'wrong-password-here' })).status === 401, 'a wrong password is refused');
+  ok((await req('POST', '/api/reset', { email: 'owner@check.test', code: 'anything-at-all-here', password: 'a-brand-new-password' })).status === 400, 'a password cannot be reset until the owner adds a reset code in Cloudflare');
+  let locked = 0; for (let i = 0; i < 9; i++) locked = (await req('POST', '/api/login', { email: 'nobody@check.test', password: 'guess-' + i })).status; ok(locked === 429, 'repeated wrong passwords are locked out');
+  const li = await req('POST', '/api/login', { email: 'owner@check.test', password: 'a-long-check-password' }); ok(li.status === 200 && /sid=/.test(li.headers.get('set-cookie') || ''), 'logging in works');
+  console.log(`\nAll ${n} checks passed. Safe to deploy.`); stop(0);
+} catch (e) { console.error('\nThe check itself hit a problem: ' + e.message + '\n' + log.split('\n').slice(-15).join('\n')); stop(1); }

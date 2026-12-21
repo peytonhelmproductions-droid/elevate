@@ -1,0 +1,66 @@
+'use strict';
+/* The public form page: a share link, or the frame that embed.js puts on a studio's website.
+   The server sends this page in a locked box (no cookies, no access to the CRM), because a form may carry the studio's own code. */
+(function () {
+  var KEY = decodeURIComponent(location.pathname.split('/')[2] || ''), qs = new URLSearchParams(location.search), embed = qs.get('embed') === '1';
+  var url = '/api/public/form/' + encodeURIComponent(KEY), root = document.getElementById('content'), framed = window.parent !== window;
+  var say = function (msg) { if (framed) try { window.parent.postMessage(msg, '*'); } catch (e) { /* the page around the form is not listening */ } };
+  // Report the form's own height so the frame on the studio's website fits it exactly.
+  var tell = function () { var b = root.querySelector('.cf-box'); if (embed && b) say({ crmFormHeight: b.offsetHeight + 24 }); };
+  var fail = function (title, text) { root.innerHTML = '<div class="cf-loading"><b>' + cfEsc(title) + '</b><br>' + cfEsc(text || '') + '</div>'; };
+  async function call(method, body) {
+    var r = await fetch(url, { method: method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    var j = await r.json().catch(function () { return {}; });
+    if (!r.ok) throw Object.assign(new Error(j.error || 'That did not work. Try again.'), { status: r.status });
+    return j;
+  }
+  function leave(to) {
+    // On a studio's website the page around the form does the redirect; embed.js listens for this.
+    if (framed) { say({ crmFormRedirect: to }); setTimeout(function () { try { window.top.location.href = to; } catch (e) { location.href = to; } }, 700); }
+    else location.href = to;
+  }
+  // A calendar step is drawn by the page around this one (embed.js), because a calendar cannot run inside the locked box.
+  var hosted = false, waiting = null;
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent || !e.data) return; var d = e.data;
+    if (d.crmFormHost) hosted = true;
+    if (typeof d.crmFormBooked === 'boolean' && waiting) { var w = waiting; waiting = null; w(d.crmFormBooked); }
+  });
+  /* Results for the studio: this page tells the server that the form was opened, that someone started it, and which questions got
+     an answer. Only those counts are sent, never an answer, and each is sent once per visit. */
+  var seen = {}, queue = [], timer = 0;
+  var send = function (last) { if (!queue.length) return; var body = JSON.stringify({ ev: queue.splice(0) }); try { fetch(url + '/seen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(function () { }); } catch (e) { /* counting never gets in the way of the form */ } };
+  var mark = function (k) { if (seen[k]) return; seen[k] = 1; queue.push(k); clearTimeout(timer); timer = setTimeout(send, 1500); };
+  var touched = function (e) { var el = (e.composedPath && e.composedPath()[0]) || e.target; if (!el || !el.name || String(el.name).indexOf('a_') !== 0) return; var has = el.type === 'checkbox' || el.type === 'radio' ? el.checked : String(el.value || '').trim() !== ''; mark('start'); if (has) mark('q:' + String(el.name).slice(2)); };
+  root.addEventListener('input', touched, true); root.addEventListener('change', touched, true);
+  window.addEventListener('pagehide', function () { send(true); });
+  call('GET').then(function (r) {
+    var form = r.form; mark('view'); document.title = form.name + ' · ' + r.studio;
+    var bk = form.booking && form.booking.when ? form.booking : null;
+    // Opened by its own link, a form with a calendar step moves to the page that can show both.
+    if (bk && !framed) { location.replace('/q/' + encodeURIComponent(KEY) + location.search); return; }
+    if (bk) say({ crmFormHello: 1 });
+    if (embed) document.documentElement.style.background = 'transparent';
+    cfMount(root, form, {
+      look: r.look, embed: embed, params: cfParams(location.search, { page: location.href, ref: document.referrer }), onDraw: function () { tell(); setTimeout(tell, 300); setTimeout(tell, 1500); },
+      onSubmit: function (answers, hp, x) { return call('POST', { stamp: r.stamp || '', answers: answers, website_url: hp, part: !!(x && x.part), peek: !!(x && x.peek), resume: (x && x.resume) || '' }); },
+      // Without the page around it answering (the form was put in a frame by hand), the calendar step is skipped.
+      onCalendar: !bk ? null : function (answers, opt) {
+        if (!hosted) return Promise.resolve(true);
+        return new Promise(function (done) { waiting = done; say({ crmFormCalendar: { name: String(answers[bk.nameId] || '').slice(0, 120), email: String(answers[bk.emailId] || '').slice(0, 200), back: !!(opt && opt.back) } }); });
+      },
+      onSaved: function (answers) {
+        say({ crmFormSubmitted: KEY });
+        try { document.dispatchEvent(new CustomEvent('crm:form-submitted', { detail: { form: form.name, answers: answers } })); } catch (e) { /* the studio's own code failed; the lead is already saved */ }
+      },
+      // A rule's own message stays up for 4 seconds, long enough to read, before they are sent on.
+      onDone: function (answers, res) { send(true); var to = cfUrl(res.redirect || form.redirect); if (!to) return; if (res.note) setTimeout(function () { leave(to); }, 4000); else leave(to); },
+      // The form ended early for these answers: nothing was sent. A rule may send them to another page.
+      onEnd: function (answers, end) { if (end && cfUrl(end.url)) leave(cfUrl(end.url)); }
+    });
+    // The studio's own code, if any. It runs after the form is on the page.
+    if (form.code) { try { document.body.appendChild(document.createRange().createContextualFragment(String(form.code))); } catch (e) { console.error('Custom code failed', e); } }
+    try { document.dispatchEvent(new CustomEvent('crm:form-ready', { detail: { form: form.name } })); } catch (e) { /* as above */ }
+    window.addEventListener('resize', tell); if (window.ResizeObserver) new ResizeObserver(tell).observe(root);
+  }).catch(function (e) { fail(e.status === 404 ? 'This form is not available' : 'Something went wrong', e.message); });
+})();

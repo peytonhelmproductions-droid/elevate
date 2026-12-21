@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install Elevate</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700&family=Figtree:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Plan: one card, one step, one sentence. The only color is Elevate's gradient, on the thing to press next. */
+:root{--page:#090b13;--panel:#111421;--panel2:#171b2b;--line:#262b3f;--ink:#eef0f8;--muted:#9ba4bb;--a:#5fe0ff;--b:#a48bff;--c:#ff70d6;--grad:linear-gradient(100deg,var(--a),var(--b) 55%,var(--c));--good:#62e3a4}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;background:var(--page);color:var(--ink);font:400 18px/1.5 Figtree,system-ui,sans-serif;-webkit-font-smoothing:antialiased;padding:0 20px 40px}
+h1,h2{font-family:"Bricolage Grotesque",Figtree,system-ui,sans-serif;line-height:1.1;margin:0;letter-spacing:-.015em}
+p{margin:0}button{font:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--a);outline-offset:3px;border-radius:8px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{width:min(100%,600px);padding:22px 0 0;display:flex;align-items:center;justify-content:space-between}
+.brand{font:700 22px/1 "Bricolage Grotesque",sans-serif;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.beta{font-size:13px;font-weight:600;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:4px 11px}
+.intro{width:min(100%,600px);text-align:center;padding:40px 0 24px}
+.intro h1{font-size:clamp(34px,7vw,50px)}
+.intro p{color:var(--muted);margin-top:10px}
+.video{display:block;width:min(100%,600px);margin-bottom:16px;aspect-ratio:16/9;border-radius:18px;border:1px solid var(--line);background:#000}
+.steps{width:min(100%,600px);margin:0;padding:0;list-style:none;background:var(--panel);border:1px solid var(--line);border-radius:22px}
+.steps li{display:grid;grid-template-columns:44px 1fr auto;gap:6px 16px;align-items:center;padding:22px 24px}
+.steps li+li{border-top:1px solid var(--line)}
+.num{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font:700 20px/1 "Bricolage Grotesque",sans-serif;background:var(--panel2);border:1px solid var(--line)}
+.steps h2{font-size:clamp(21px,4.4vw,25px)}
+.steps p{color:var(--muted);font-size:16px;margin-top:3px}
+.btn{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;padding:12px 20px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-weight:600;text-decoration:none;transition:border-color .15s,transform .15s,box-shadow .15s}
+.btn:hover{border-color:var(--b)}
+.btn.go{border:0;background:var(--grad);color:#0b0c14;padding:14px 24px;box-shadow:0 8px 28px rgba(164,139,255,.32)}
+.btn.go:hover{transform:translateY(-2px);box-shadow:0 12px 34px rgba(164,139,255,.48)}
+.tip{grid-column:2/-1;font-size:15px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:11px 14px;margin-top:8px}
+.tip b{color:var(--ink);font-weight:600}
+.after{width:min(100%,600px);text-align:center;color:var(--muted);margin-top:18px}.after b{color:var(--ink);font-weight:600}
+.help{width:min(100%,600px);text-align:center;margin-top:14px;font-size:15px;color:var(--muted)}.help a{color:var(--ink)}
+@media (max-width:520px){.steps li{grid-template-columns:38px 1fr;padding:20px 18px}.num{width:38px;height:38px;font-size:18px}.steps .btn{grid-column:2;justify-self:start;margin-top:8px}.tip{grid-column:1/-1}}
+</style>
+<header class="top"><span class="brand">Elevate</span><span class="beta">Beta</span></header>
+<div class="intro">
+  <h1>Install Elevate</h1>
+  <p>Three steps. It takes a few minutes, and you only do it once.</p>
+</div>
+<video class="video" controls playsinline preload="metadata" poster="install.jpg" src="install.mp4"></video>
+<ol class="steps">
+  <li>
+    <span class="num" aria-hidden="true">1</span>
+    <div><h2>Make a Cloudflare account</h2><p>It is free. Your CRM runs there.</p></div>
+    <a class="btn" href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener">Open Cloudflare</a>
+  </li>
+  <li>
+    <span class="num" aria-hidden="true">2</span>
+    <div><h2>Make a GitHub account</h2><p>It is free. It keeps your copy up to date.</p></div>
+    <a class="btn" href="https://github.com/signup" target="_blank" rel="noopener">Open GitHub</a>
+  </li>
+  <li>
+    <span class="num" aria-hidden="true">3</span>
+    <div><h2>Install</h2><p>Connect GitHub when Cloudflare asks, then press Deploy.</p></div>
+    <a class="btn go" href="https://deploy.workers.cloudflare.com/?url=https://github.com/peytonbh716/elevate-studio" target="_blank" rel="noopener">Install Elevate</a>
+    <p class="tip"><b>See an empty page called "Select a repository"?</b> That happens once, right after you connect GitHub. Come back here and press Install Elevate again.</p>
+  </li>
+</ol>
+<p class="after">When Cloudflare shows your address, open it and choose <b>Create your studio</b>.</p>
+<p class="help">Stuck on a step? <a href="report.html">Tell us what happened</a>.</p>
+</body>
+</html>
