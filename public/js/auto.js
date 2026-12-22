@@ -11,10 +11,11 @@ const AUTO_LEVELS = [
 ];
 const autoLevel = () => (AUTO_LEVELS.some(l => l[0] === S.settings.autoLevel) ? S.settings.autoLevel : 'routine');
 const autoPaused = () => !!(S.settings.pause && S.settings.pause.on);
-const STEP_CLIENT = { email: 1, text: 1, form: 1, quote: 1, app: 1 };   // steps that can reach a client
+const STEP_CLIENT = { send: 1, email: 1, text: 1, form: 1, quote: 1, app: 1 };   // steps that can reach a client
 // Does this step wait for the owner? A proposal with example prices on it always does.
 function stepAsks(s, p) {
   if (s.type === 'quote' && quotePacks(s, p).some(k => k.example)) return true;
+  if (s.type === 'email' && s.draft) return false;   // a draft goes nowhere until the owner finishes it
   const lv = autoLevel(); if (lv === 'all') return false;
   return !!s.approve || (lv === 'ask' && !!STEP_CLIENT[s.type]);
 }
@@ -29,13 +30,14 @@ function autoLog(p, what, why, kind) {
 const MOVE_WHY = { responded: 'You wrote to them', booked: 'A payment came in', signed: 'They signed the contract', proposal: 'A proposal was sent', consult: 'They booked a call', noshow: 'The call was missed or cancelled', editing: 'The event date has passed', delivered: 'Everything on the delivery list is done' };
 const runWhy = run => `Workflow "${run.name}"${run.why ? ': ' + run.why : ''}`;
 function stepDid(s, p) {
-  if (s.type === 'email') { const t = S.emailTpls.find(x => x.id === s.tplId); return [(S.settings.email.mode === 'log' ? 'Wrote, but could not send because your email is not connected: "' : 'Emailed "') + fill((t || s).subject || (t ? t.name : ''), p) + '"', 'send']; }
+  if (s.type === 'email') { const t = S.emailTpls.find(x => x.id === s.tplId); return [(S.settings.email.mode === 'log' ? 'Wrote, but could not send because your email is not connected: "' : s.draft ? 'Left a draft for you to finish: "' : 'Emailed "') + fill((t || s).subject || (t ? t.name : ''), p) + '"', 'send']; }
   if (s.type === 'text') return ['Texted them', 'send'];
   if (s.type === 'form') return ['Sent a questionnaire: ' + ((S.forms.find(f => f.id === s.formId) || {}).name || ''), 'send'];
   if (s.type === 'quote') return ['Sent a proposal', 'send'];
   if (s.type === 'if') return ['Checked: ' + stepText(s) + '. ' + (s.result ? 'Yes' : 'No'), 'do'];
   if (s.type === 'task') return ['Added a task: ' + fill(s.title, p), 'do'];
-  if (s.type === 'wait') return null;
+  if (s.type === 'wait' || s.type === 'until') return null;
+  if (s.type === 'send') return ['Sent ' + sendWhat(s), 'send'];
   return [stepText(s), s.type === 'stage' ? 'move' : 'do'];
 }
 
@@ -126,6 +128,7 @@ function runHeld(run, p, now) {
   const off = s => { let cur = s; for (let n = 0; n < 30 && cur.in; n++) { const par = run.steps.find(x => x.id === cur.in); if (!par) return false; if (par.status === 'skipped') return true; const r = par.id in res ? res[par.id] : !!par.result; if ((cur.path === 'no') === r) return true; cur = par; } return false; };
   for (const s of run.steps) {
     if (s.status === 'approval') break; if (s.status !== 'pending' || off(s)) continue; const d = s.delay || { n: 0, unit: 'minutes', anchor: 'after_prev' };
+    if (s.type === 'until') { if (untilMet(s, p, run)) continue; break; } if (s.type === 'send' && SEND_DOC[s.what] && !sendDoc(s, p)) break;
     const due = s.dueAt || (d.anchor === 'after_prev' ? (first1 ? new Date(new Date(last).getTime() + d.n * UNIT[d.unit]).toISOString() : d.n ? '' : now) : stepDue(s, run, p));
     if (!due || due > now) break; first1 = false; if (s.type === 'if') { if (geoTests(s) && milesFromHome(p) === undefined) break; res[s.id] = wfIf(s, p, run); } if (s.type === 'stop') break; out.push([s, due]);
   }
@@ -152,7 +155,7 @@ function heldItems() {
 function resumeAll(pick) {
   const go = new Set(pick || []), now = nowISO(), td = today(); let n = 0, skipped = 0; const list = heldItems();
   const runs = {}; list.filter(h => h.k === 'step').forEach(h => { const [, r, s] = h.id.split(':'); (runs[r] = runs[r] || []).push(s); });
-  Object.keys(runs).forEach(id => { const run = S.runs.find(r => r.id === id); if (!run) return; runs[id].forEach(sid => { const s = run.steps.find(x => x.id === sid); if (go.has('step:' + id + ':' + sid)) s.dueAt = new Date(Date.now() + 9e4 * n++).toISOString();   // a minute and a half apart, never all at once
+  Object.keys(runs).forEach(id => { const run = S.runs.find(r => r.id === id); if (!run) return; runs[id].forEach(sid => { const s = run.steps.find(x => x.id === sid); if (go.has('step:' + id + ':' + sid)) { s.dueAt = new Date(Date.now() + 9e4 * n++).toISOString(); s.now = true; }   // a minute and a half apart, never all at once
     else { s.status = 'skipped'; s.doneAt = now; skipped++; } }); });
   list.forEach(h => {
     const yes = go.has(h.id), [, a, b, kind] = h.id.split(':'); if (h.k === 'step') return; if (yes) n++; else skipped++;
@@ -321,18 +324,34 @@ function readInquiry(m) {
   if (!out.subject) out.subject = String(m.subject || '').replace(/^\s*((fwd?|re):\s*)+/i, '').trim(); if (NOT_PERSON.test(out.email)) { out.email = ''; out.name = ''; }
   // "Label: value", or a label on one line and the value on the next.
   const lines = body.split('\n').map(l => l.replace(/\*/g, '').trim()), lab = re => { for (let i = 0; i < lines.length; i++) { const x = new RegExp('^(?:' + re + ')\\s*[:?]\\s*(.*)$', 'i').exec(lines[i]); if (x) { const v = x[1] || lines.slice(i + 1).find(Boolean) || ''; if (v && !/^[\w' ]{2,30}[:?]\s*$/.test(v)) return v.trim(); } } return ''; };
-  const nm = lab("(?:your |full |first |contact |client )?name(?:s)?(?: \\(.*?\\))?") || [lab('first name'), lab('last name')].filter(Boolean).join(' '); if (nm) out.name = nm.slice(0, 120); const em = lab('(?:your )?e-?mail(?: address)?'), e2 = /([^\s<>"(\[]+@[^\s<>")\]]+\.[a-z]{2,})/i.exec(em || ''); if (e2) out.email = e2[1].toLowerCase();
-  const ph = lab('(?:your )?(?:phone|mobile|cell|telephone)(?: number)?'); if (ph && ph.replace(/\D/g, '').length >= 7) out.phone = ph.slice(0, 40); else { const x = /(?:^|\s)(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\b/.exec(body); if (x) out.phone = x[1].trim(); }
+  const nm = (lab("(?:your |full |contact |client |couple'?s? |both )?(?:full )?names?(?: \\(.*?\\))?") || [lab('first name'), lab('last name')].filter(Boolean).join(' ') || lab("(?:first name|what(?:'s| is| are) your (?:full |first )?names?)")) || [lab('first name'), lab('last name')].filter(Boolean).join(' '); if (nm) out.name = nm.slice(0, 120); const em = lab("(?:your |contact |best |what(?:'s| is) your )?e-?mail(?: address)?"), e2 = /([^\s<>"(\[]+@[^\s<>")\]]+\.[a-z]{2,})/i.exec(em || ''); if (e2) out.email = e2[1].toLowerCase();
+  const ph = lab("(?:your |contact |best |what(?:'s| is) your )?(?:phone|mobile|cell|telephone)(?: number)?"); if (ph && ph.replace(/\D/g, '').length >= 7) out.phone = ph.slice(0, 40); else { const x = /(?:^|\s)(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\b/.exec(body); if (x) out.phone = x[1].trim(); }
   out.partnerName = lab("(?:partner|fianc[eé]+|spouse)(?:'?s)?(?: name)?").slice(0, 120); out.eventDate = readDate(lab('(?:event |wedding |session |preferred )?date(?: of (?:event|wedding))?')) || readDate(body); out.venue = lab('(?:event |wedding |ceremony )?(?:venue|location|place)(?: name)?(?: and location)?').slice(0, 200);
   if (!out.email) { const x = /([^\s<>"(\[]+@[^\s<>")\]]+\.[a-z]{2,})/i.exec(body); if (x && !NOT_PERSON.test(x[1])) out.email = x[1].toLowerCase(); }
   out.message = body.trim().slice(0, 6000); return out;
 }
+/* The form an owner already has on their website, sent here by whatever built it. Every tool packs its answers differently, so this
+   looks for "question and answer" pairs anywhere in what arrived, and falls back to the plain field names. Returns "Question: answer" lines. */
+function formLines(j) {
+  const val = v => { if (v == null) return ''; if (Array.isArray(v)) return v.map(val).filter(Boolean).join(', '); if (typeof v === 'object') { if (v.first || v.last) return [v.first, v.last].filter(Boolean).join(' '); if (v.year && v.month && v.day) return `${v.year}-${String(v.month).padStart(2, '0')}-${String(v.day).padStart(2, '0')}`; return val(v.label || v.labels || v.value || v.text || v.name || ''); } return typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v).trim(); };
+  const pairs = [], add = (k, v) => { k = String(k || '').replace(/<[^>]+>/g, ' ').replace(/[\s*:?]+$/g, '').replace(/\s+/g, ' ').trim().slice(0, 160); v = val(v).slice(0, 4000); if (k && v && pairs.length < 60 && !pairs.some(x => x[0].toLowerCase() === k.toLowerCase())) pairs.push([k, v]); };
+  // Typeform keeps the questions and the answers in two lists.
+  const tf = j && (j.form_response || (j.definition && j.answers ? j : null)); if (tf && Array.isArray(tf.answers)) { const qs = {}; (((tf.definition || {}).fields) || []).forEach(f => { qs[f.id || f.ref] = f.title; }); tf.answers.forEach(a => { const f = a.field || {}; add(qs[f.id] || qs[f.ref] || f.ref || a.type, a[a.type]); }); }
+  const LAB = ['label', 'question', 'title', 'field_label', 'fieldLabel', 'fieldName', 'name', 'key'], VAL = ['value', 'answer', 'response', 'fieldValue', 'text'];
+  const walk = (o, d) => { if (!o || typeof o !== 'object' || d > 6) return; if (Array.isArray(o)) { o.slice(0, 80).forEach(x => { if (x && typeof x === 'object' && !Array.isArray(x)) { const l = LAB.find(k => typeof x[k] === 'string' && x[k].trim()), v = VAL.find(k => x[k] != null && k !== l); if (l && v) { let y = x[v]; if (Array.isArray(y) && Array.isArray(x.options)) y = y.map(id => { const op = x.options.find(q => q && q.id === id); return op ? op.text || op.label : id; }); return add(x[l], y); } } walk(x, d + 1); }); return; }
+    Object.keys(o).slice(0, 80).forEach(k => { const x = o[k]; if (x && typeof x === 'object' && !Array.isArray(x)) { const l = LAB.slice(0, 5).find(q => typeof x[q] === 'string'), v = VAL.find(q => x[q] != null); if (l && v) return add(x[l], x[v]); } walk(x, d + 1); }); };
+  if (!pairs.length) walk(j, 0);
+  const SKIP = /(^|\s)(ids?|uuid|token|nonce|hash|ip|agent|referr?er|re ?captcha|captcha|honeypot|consent|utm|gclid|fbclid)(\s|$)|^(locale|language|created( at| date)?|updated( at)?|submitted( at)?|timestamp|time|url|link|slug|status|type|event|event type|version|form|form name|page( url| title)?|action|post|source|site|metasite|instance|revision|signature|subscription|domain|ok)$/i;
+  const flat = (o, d, name) => { if (!o || typeof o !== 'object' || d > 5) return; Object.keys(o).slice(0, 80).forEach(k => { const x = o[k], n = k.replace(/^(field|fields|form_fields|form|data|your)[:._\-\[]+/i, '').replace(/[\]\[]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-.:]+/g, ' ').replace(/\s[0-9a-f]{4,8}$/i, '').trim(); if (x && typeof x === 'object' && !Array.isArray(x)) { if (x.first || x.last) add(n || 'name', x); else flat(x, d + 1, n); return; } if (/^\d+$/.test(n) || !n || SKIP.test(n)) return; const v = val(x); if (v && !/^https?:\/\/\S+$/.test(v) && !/^[0-9a-f-]{24,}$/i.test(v)) add(n === 'value' ? name : n, v); }); };
+  if (!pairs.some(x => /mail|phone/i.test(x[0]) || /@/.test(x[1]))) flat(j, 0, '');
+  return pairs.map(x => x[0] + ': ' + x[1]).join('\n');
+}
 /* Makes the lead, or adds the email to the lead that person already has. Returns { id, was } or { error }. */
-function leadFromEmail(m, via) {
+function leadFromEmail(m, via, from) {
   const d = readInquiry(m), mid = String(m.mid || '').slice(0, 300); if (mid && S.messages.some(x => x.mid === mid)) return { error: 'This email is already here.' };
   if (!d.email && !d.name && !d.phone) { return { error: 'No name, email or phone number was found in it.' }; }
   const c = d.email && S.contacts.find(x => String(x.email || '').toLowerCase() === d.email), old = c && S.projects.filter(x => x.contactId === c.id && x.status === 'active').pop();
-  const p = old || createLead({ name: d.name || d.email || d.phone, email: d.email, phone: d.phone, partnerName: d.partnerName, eventDate: d.eventDate, venue: d.venue, source: 'Email', notes: '' }, { via: via || 'a forwarded email' });
+  const p = old || createLead({ name: d.name || d.email || d.phone, email: d.email, phone: d.phone, partnerName: d.partnerName, eventDate: d.eventDate, venue: d.venue, source: from || 'Email', notes: '' }, { via: via || 'a forwarded email' });
   S.messages.push({ id: uid('m'), projectId: p.id, dir: 'in', to: S.settings.studio.email, from: d.email, subject: (d.subject || '(no subject)').slice(0, 300), body: d.message || '(This email had no text.)', ts: nowISO(), status: 'received', read: false, via: 'email', mid });
-  if (!old) { p.notes = d.message.slice(0, 2000); autoLog(p, 'Made a lead from an email', 'You forwarded it to Elevate'); } log(p, 'email', 'Inquiry email added'); return { id: p.id, was: !!old };
+  if (!old) { p.notes = d.message.slice(0, 2000); autoLog(p, from ? 'Made a lead from your website form' : 'Made a lead from an email', from ? 'Your form is connected to Elevate' : 'You forwarded it to Elevate'); } log(p, 'email', from ? 'Website form answers added' : 'Inquiry email added'); return { id: p.id, was: !!old };
 }

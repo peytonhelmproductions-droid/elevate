@@ -1,6 +1,6 @@
 // GENERATED FILE. Do not edit. Change public/js/core.js, engine.js, seed.js or src/ctx-extra.js instead,
 // then run "npm run build" (wrangler does this for you before dev and deploy).
-export const VERSION = "2.87.0";
+export const VERSION = "2.91.0";
 // How this copy was put online (see buildInfo in scripts/build.mjs). Status reads it to say how updates arrive.
 export const BUILD = {"ci":false,"repo":"","branch":"main","auto":true,"flow":"# Keeps this copy of Elevate on the newest version. It runs by itself once a day, and you can run it any time:\n# Actions, then \"Update Elevate\", then \"Run workflow\".\n#\n# It replaces the program, never the data. Your clients, projects and settings live in your Cloudflare database.\n# It leaves wrangler.jsonc alone (that file says which database and address are yours) and CUSTOM.md too.\n# If you or Claude changed the code in this copy, turn this off first (Actions, \"Update Elevate\", the \"...\" menu,\n# \"Disable workflow\"): an update replaces changed files with the standard ones.\nname: Update Elevate\non:\n  schedule:\n    - cron: \"23 9 * * *\"\n  workflow_dispatch:\npermissions:\n  contents: write\nenv:\n  ELEVATE_SOURCE: https://github.com/peytonbh716/elevate-studio.git\njobs:\n  update:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n      - name: Get the newest version\n        run: |\n          git clone --depth 1 \"$ELEVATE_SOURCE\" /tmp/elevate-new\n          bash /tmp/elevate-new/scripts/apply-update.sh /tmp/elevate-new .\n"};
 // The email markup from core.js, on its own, for sendOne in worker.js.
@@ -102,9 +102,37 @@ const myFontCss = list => (list || []).map(f => `@font-face{font-family:"${f.nam
 function myFontsOn() { if (typeof document === 'undefined') return; const css = myFontCss(myFonts()); let el = document.getElementById('my-fonts'); if (!css) { if (el) el.remove(); return; } if (!el) { el = document.createElement('style'); el.id = 'my-fonts'; document.head.appendChild(el); } if (el.textContent !== css) el.textContent = css; }
 /* A studio's own colors and fonts, laid over the theme. Text on buttons is picked for contrast, and the highlight
    color is only used for text where it stays readable. */
-function applyBrand() {
+/* What clients see can differ from what the owner works in: a dark CRM and a white client side, say.
+   studio.clientLook is the theme for client pages (empty: the same as the CRM). brand.only === 'clients' keeps the brand's colors and fonts off the CRM. */
+const clientLook = () => { const st = (S.settings && S.settings.studio) || {}; return st.clientLook || st.look || ''; };
+// The portal's design: the studio's own, with anything set for this one client laid over it.
+function portalCfg(p) {
+  const base = (S.settings.custom || {}).portal || (S.settings.studio || {}).portal || {}, o = p && p.portalLook; if (!o) return base; const out = Object.assign({}, base);
+  ['cover', 'src', 'kicker', 'title', 'note'].forEach(k => { if (o[k]) out[k] = o[k]; }); const st = {}; Object.keys(o.style || {}).forEach(k => { if (o.style[k] !== '' && o.style[k] != null) st[k] = o.style[k]; }); out.style = Object.assign({}, base.style, st); return out;
+}
+// Ready-made colors for client pages and forms: page, cards, text, buttons.
+const PALETTES = [['white', 'White', '#ffffff', '#ffffff', '#1c1c1c', '#1c1c1c'], ['cream', 'Warm beige', '#f5efe6', '#fffdf9', '#2e2823', '#8a6b4f'], ['sage', 'Sage', '#eef1ea', '#ffffff', '#27302a', '#5d7360'], ['blush', 'Blush', '#faf0ee', '#ffffff', '#3a2a2a', '#a5605c'], ['navy', 'Navy', '#f3f5f8', '#ffffff', '#15233b', '#1f3a68'], ['char', 'Charcoal', '#1a1a1a', '#262626', '#f4f1ea', '#e6d3b3']];
+/* The studio's brand is set once (Customize, Brand) and offered first wherever colors are picked, with any looks saved beside it.
+   Each is a color set like the ones above, with its two fonts added: page, cards, text, buttons, heading font, text font. */
+const hexOf = v => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : ''), brandNow = () => { try { return (S.settings.custom || {}).brand || (S.settings.studio || {}).brand || {}; } catch (e) { return {}; } };
+const hexLum = h => { const n = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))); return 0.2126 * n[0] + 0.7152 * n[1] + 0.0722 * n[2]; };
+const hexMix = (a, b, t) => '#' + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) + (parseInt(b.slice(i, i + 2), 16) - parseInt(a.slice(i, i + 2), 16)) * t).toString(16).padStart(2, '0')).join('');
+const BRAND_KEYS = ['accent', 'bg', 'surface', 'ink', 'headFont', 'font'], brandSet = b => BRAND_KEYS.some(k => b && b[k]);
+function brandPal(b, id, name) { const bg = hexOf(b.bg) || '#ffffff', card = hexOf(b.surface) || (hexLum(bg) > 0.4 ? '#ffffff' : hexMix(bg, '#ffffff', 0.08)), ink = hexOf(b.ink) || (hexLum(card) > 0.4 ? '#1c1c1c' : '#f6f6f6'); return [id, name, bg, card, ink, hexOf(b.accent) || ink, b.headFont || '', b.font || '']; }
+const savedBrands = () => { try { return ((S.settings.custom || {}).brands || []).filter(b => b && b.id); } catch (e) { return []; } };
+const pals = () => (brandSet(brandNow()) ? [brandPal(brandNow(), 'brand', 'My brand')] : []).concat(savedBrands().map(b => brandPal(b, 'b:' + b.id, b.name || 'My look')), PALETTES);
+// A form that follows the brand: only what the brand sets, under whatever the form itself changes. Off until the owner asks for it, so a form that is already live never changes by itself.
+function brandForm() {
+  const b = brandNow(); if (b.forms !== 'on' || !brandSet(b)) return {}; const o = {}; if (b.headFont) o.headFont = b.headFont; if (b.font) o.font = b.font;
+  if (hexOf(b.bg) || hexOf(b.surface) || hexOf(b.ink)) { const x = brandPal(b); Object.assign(o, { pageBg: x[2], formBg: x[3], text: x[4], label: x[4], muted: hexMix(x[4], x[3], 0.35), fieldBg: x[3], fieldBorder: hexMix(x[4], x[3], 0.72), fieldText: x[4] }); }
+  if (hexOf(b.accent)) Object.assign(o, { accent: b.accent, btnBg: b.accent, btnText: hexLum(b.accent) > 0.4 ? '#111111' : '#ffffff' }); return o;
+}
+const palTiles = (act, on) => `<div class="pals">${pals().map(x => `<button type="button" class="pal${on === x[0] ? ' on' : ''}" data-act="${act}" data-k="${x[0]}" aria-pressed="${on === x[0]}"><span class="pal-sw" style="background:${x[2]}"><i style="background:${x[3]};color:${x[4]}">Aa</i><u style="background:${x[5]}"></u></span>${x[1]}</button>`).join('')}</div>`;
+const palOf = st => (pals().find(x => st && st.bg === x[2] && st.card === x[3] && st.ink === x[4] && st.accent === x[5]) || [''])[0];
+const onClientPage = () => typeof document !== 'undefined' && !!document.body && document.body.classList.contains('public');
+function applyBrand(asClient) {
   if (typeof document === 'undefined') return; const st = document.documentElement.style; let has = null; try { has = S && S.settings; } catch (e) { has = null; }   // runs once before the data exists
-  const b = (has && ((S.settings.custom || {}).brand || (S.settings.studio || {}).brand)) || {}, hex = v => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : '');
+  const b0 = (has && ((S.settings.custom || {}).brand || (S.settings.studio || {}).brand)) || {}, b = b0.only === 'clients' && !asClient && !onClientPage() ? {} : b0, hex = v => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : '');
   const lum = h => { const n = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))); return 0.2126 * n[0] + 0.7152 * n[1] + 0.0722 * n[2]; };
   const con = (x, y) => (Math.max(lum(x), lum(y)) + 0.05) / (Math.min(lum(x), lum(y)) + 0.05), set = (k, v) => (v ? st.setProperty(k, v) : st.removeProperty(k));
   const bg = hex(b.bg), sf = hex(b.surface), ink = hex(b.ink), ac = hex(b.accent);
@@ -119,17 +147,33 @@ function applyBrand() {
   let link = document.getElementById('brand-fonts'); const href = web.length ? 'https://fonts.googleapis.com/css2?' + web.filter((f, i) => web.indexOf(f) === i).map(f => 'family=' + f.replace(/ /g, '+') + ':wght@400;600;700').join('&') + '&display=swap' : '';
   if (href) { if (!link) { link = document.createElement('link'); link.id = 'brand-fonts'; link.rel = 'stylesheet'; document.head.appendChild(link); } if (link.getAttribute('href') !== href) link.setAttribute('href', href); } else if (link) link.remove();
 }
+/* The client side's colors and fonts as one line of CSS, for previews drawn inside the CRM. Empty when client pages look the same as the CRM.
+   It dresses the page as a client sees it for an instant, reads every design value, and puts the page back; nothing is drawn in between. */
+const CV = { key: '', css: '' };
+function clientVars() {
+  if (typeof document === 'undefined' || onClientPage()) return ''; const st = S.settings.studio || {}, b = (S.settings.custom || {}).brand || {}, look = lookFix(clientLook()); if (lookFix(st.look) === look && b.only !== 'clients') return '';
+  const key = JSON.stringify([st.look, look, b]); if (CV.key === key) return CV.css; const root = document.documentElement, was = ['data-theme', 'data-mode', 'style'].map(k => [k, root.getAttribute(k)]), names = new Set();
+  for (const sh of document.styleSheets) { let rs = null; try { rs = sh.cssRules; } catch (e) { continue; } for (const x of rs || []) if (x.style && /^(:root|html)/.test(x.selectorText || '')) for (let i = 0; i < x.style.length; i++) if (x.style[i].startsWith('--')) names.add(x.style[i]); }
+  ['--accent-ink', '--accent-text', '--accent-soft'].forEach(n => names.add(n));
+  try { setLook(look); applyBrand(true); const cs = getComputedStyle(root); CV.css = Array.from(names).map(n => [n, cs.getPropertyValue(n).trim()]).filter(x => x[1]).map(x => x[0] + ':' + x[1]).join(';') + ';background:' + (cs.getPropertyValue('--bg').trim() || '#fff') + ';color:' + cs.getPropertyValue('--ink').trim() + ';color-scheme:' + (lookDark(look || 'prism') ? 'dark' : 'light'); }
+  finally { was.forEach(([k, v]) => (v == null ? root.removeAttribute(k) : root.setAttribute(k, v))); }
+  CV.key = key; if (lookOf(look).id !== lookOf(st.look).id) { let l = document.getElementById('client-look-fonts'); if (!l) { l = document.createElement('link'); l.id = 'client-look-fonts'; l.rel = 'stylesheet'; document.head.appendChild(l); } l.href = 'https://fonts.googleapis.com/css2?' + lookOf(look).fonts + '&display=swap'; }
+  return CV.css;
+}
 // Neon comes dark or light. The light one is saved as 'prism-light' so it travels everywhere a theme does (client pages too).
 // Every look comes on a light or a dark background. The saved name carries it: 'prism' is dark and 'prism-light' light;
 // 'editorial' and 'trail' are light and 'editorial-dark' and 'trail-dark' dark. Black Tie (the old 'noir') is now Cover Story, dark.
 const lookFix = id => (id === 'noir' ? 'editorial-dark' : String(id || '')), lookBase = id => lookFix(id).replace(/-(light|dark)$/, ''), lookDark = id => { id = lookFix(id); return id === 'prism' || /-dark$/.test(id); };
 const lookId = (base, dark) => (base === 'prism' ? (dark ? 'prism' : 'prism-light') : dark ? base + '-dark' : base);
 const lookOf = id => LOOKS.find(l => l.id === lookBase(id)) || LOOKS[0];
-function applyLook(id) {
-  if (typeof document === 'undefined') return;
+function setLook(id) {
   id = lookFix(id); const look = lookOf(id), root = document.documentElement, theme = id === 'prism-light' ? id : look.id === LOOKS[0].id ? '' : look.id;
   if (look.id !== 'prism' && lookDark(id)) root.setAttribute('data-mode', 'dark'); else root.removeAttribute('data-mode');
   if (!theme) root.removeAttribute('data-theme'); else if (root.getAttribute('data-theme') !== theme) root.setAttribute('data-theme', theme);
+  return [look, theme];
+}
+function applyLook(id) {
+  if (typeof document === 'undefined') return; const [look, theme] = setLook(id);
   const href = 'https://fonts.googleapis.com/css2?' + look.fonts + '&display=swap'; let link = document.getElementById('look-fonts');
   if (!link) { link = document.createElement('link'); link.id = 'look-fonts'; link.rel = 'stylesheet'; document.head.appendChild(link); }
   if (link.getAttribute('href') !== href) link.setAttribute('href', href);
@@ -309,13 +353,16 @@ function gcalLink(title, startLocal, endLocal, desc, loc) {
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
 
+// Pressing anywhere on a date or time opens its calendar, not only the small icon at the end.
+if (typeof document !== 'undefined') document.addEventListener('click', e => { const i = e.target; if (i && i.matches && i.matches('input[type=date],input[type=datetime-local],input[type=time],input[type=month]') && !i.readOnly && !i.disabled && i.showPicker) try { i.showPicker(); } catch (x) { /* the browser opens it its own way */ } });
+
 /* ===== public/js/engine.js ===== */
 'use strict';
 /* Domain logic: every function here changes state and records history. Views call these, then commit(). */
 
 /* Things that happened, for integrations (webhooks). PENDING holds async work a server must wait for before saving. */
 const EVENTS = [], PENDING = [];
-function emit(type, p, data) { EVENTS.push({ type, projectId: p ? p.id : '', at: nowISO(), data: data || {} }); if (EVENTS.length > 300) EVENTS.splice(0, 100); if (p && EV_TRIGGER[type]) trigger(EV_TRIGGER[type], p); }
+function emit(type, p, data, ctx) { EVENTS.push({ type, projectId: p ? p.id : '', at: nowISO(), data: data || {} }); if (EVENTS.length > 300) EVENTS.splice(0, 100); if (p && EV_TRIGGER[type]) trigger(EV_TRIGGER[type], p, ctx); }
 // Things that happen in the CRM that can also start a workflow.
 const EV_TRIGGER = { 'invoice.sent': 'invoice_sent', 'proposal.accepted': 'proposal_accepted', 'message.received': 'message_received', 'payment.failed': 'payment_failed', 'appointment.cancelled': 'appointment_cancelled', 'appointment.rescheduled': 'appointment_rescheduled' };
 function log(p, type, text, ts) { p.activity = p.activity || []; p.activity.unshift({ ts: ts || nowISO(), type, text }); if (p.activity.length > 80) p.activity.length = 80; }
@@ -324,15 +371,29 @@ function log(p, type, text, ts) { p.activity = p.activity || []; p.activity.unsh
 /* A studio that books through Calendly: its Calendly link stands in for the Scheduler link everywhere. Only a calendly.com address is ever used. */
 const calLinkOk = u => /^https:\/\/calendly\.com\/[\w\-.\/?=&%]{1,200}$/.test(u || '');
 const calBooking = () => { const k = (S.settings || {}).calendly || {}; return k.on && calLinkOk(k.url) ? k.url : ''; };
-const SMART_FIELDS = ['client.firstName', 'client.name', 'partner.firstName', 'partner.name', 'client.names', 'event.date', 'event.venue', 'date.check', 'studio.name', 'studio.owner', 'studio.email', 'studio.phone', 'package.name', 'package.price', 'package.details', 'invoice.total', 'invoice.balance', 'invoice.nextDue', 'invoice.nextAmount', 'payment.schedule', 'portal.link', 'scheduler.link', 'sample.work', 'today'];
+const SMART_FIELDS = ['client.firstName', 'client.lastName', 'client.name', 'partner.firstName', 'partner.lastName', 'partner.name', 'client.names', 'client.address', 'client.email', 'client.phone', 'event.date', 'event.venue', 'lead.referrer', 'date.check', 'delivery.date', 'appt.name', 'appt.when', 'appt.where', 'studio.name', 'studio.owner', 'studio.email', 'studio.phone', 'package.name', 'package.price', 'package.details', 'invoice.total', 'invoice.balance', 'invoice.nextDue', 'invoice.nextAmount', 'payment.schedule', 'portal.link', 'scheduler.link', 'sample.work', 'today'];
+// The studio's own fields (Customize, Your fields) can be written into emails, texts and contracts too, as {{field.ID}}. A date field can also set when a workflow step runs.
+const ownFields = () => ((S && S.settings && S.settings.custom) || {}).fields || [];
+const smartFields = () => SMART_FIELDS.concat(ownFields().map(f => 'field.' + f.id));
+const lastName = n => { const w = String(n || '').trim().split(/\s+/); return w.length > 1 ? w[w.length - 1] : ''; };
+const ownVal = (p, f) => { const v = ((f.on === 'contact' ? contactOf(p) : p) || {})[f.id]; return v == null || v === '' ? '' : f.type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(v) ? fmtLong(String(v).slice(0, 10)) : String(v); };
+const nextDelivery = p => (p.deliverables || []).filter(d => !d.done && d.due).map(d => d.due).sort()[0] || '';
+// The dates a workflow can count from, besides the event: the next delivery that is due, or a date field of the studio's own.
+const wfDates = () => [['delivery', 'The next delivery date']].concat(ownFields().filter(f => f.type === 'date').map(f => ['field.' + f.id, f.label]));
+function wfDate(p, k) { if (!k) return p.eventDate || ''; if (k === 'delivery') return nextDelivery(p); const f = ownFields().find(x => 'field.' + x.id === k); if (!f) return ''; const v = String(((f.on === 'contact' ? contactOf(p) : p) || {})[f.id] || ''); return /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : ''; }
+const wfDateName = k => (k ? (wfDates().find(d => d[0] === k) || [0, 'a date that was removed'])[1] : 'the event');
+// The booking an email talks about: the next one coming up, or else the last one.
+function apptFor(p) { const l = (S.appts || []).filter(a => a.projectId === p.id && a.status !== 'cancelled').sort((a, b) => a.start.localeCompare(b.start)), now = remindLimit(0); return l.find(a => a.start >= now) || l[l.length - 1] || null; }
+const apptMap = a => (a ? { 'appt.name': a.title, 'appt.when': `${fmtLong(a.start.slice(0, 10))} at ${hm12(hm(a.start.slice(11)))}`, 'appt.where': a.location || 'Details to follow' } : { 'appt.name': 'your booking', 'appt.when': 'a time to be set', 'appt.where': 'Details to follow' });
 function fieldMap(p, extra) {
   const c = contactOf(p), st = S.settings.studio, pk = pkg(p.packageId);
   const invs = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft');
   const tot = invs.reduce((a, i) => { const t = invTotals(i); a.total += t.total; a.balance += t.balance; return a; }, { total: 0, balance: 0 });
   const next = invs.flatMap(i => i.schedule).filter(x => !x.paidAt).sort((a, b) => (a.due || '').localeCompare(b.due || ''))[0];
-  return Object.assign({
+  return Object.assign(apptMap(apptFor(p)), Object.fromEntries(ownFields().map(f => ['field.' + f.id, ownVal(p, f)])), {
+    'client.lastName': lastName(c.name), 'partner.lastName': lastName(c.partnerName), 'client.address': c.address || '', 'client.email': c.email || '', 'client.phone': c.phone || '', 'delivery.date': nextDelivery(p) ? fmtLong(nextDelivery(p)) : 'to be confirmed',
     'client.firstName': first(c.name), 'client.name': c.name, 'partner.firstName': first(c.partnerName), 'partner.name': c.partnerName || '', 'client.names': coupleName(c), 'couple': coupleName(c),
-    'event.date': fmtLong(p.eventDate), 'event.venue': p.venue || 'your venue', 'date.check': dateCheck(p),
+    'event.date': fmtLong(p.eventDate), 'event.venue': p.venue || 'your venue', 'lead.referrer': p.referrer || '', 'date.check': dateCheck(p),
     'studio.name': st.name, 'studio.owner': st.owner, 'studio.email': st.email, 'studio.phone': st.phone,
     'package.name': pk ? pk.name : 'your package', 'package.price': pk ? money(pk.price) : '', 'package.details': pk ? pk.desc : '',
     'invoice.total': money(tot.total), 'invoice.balance': money(tot.balance), 'invoice.nextDue': next ? fmtD(next.due) : 'no payments due', 'invoice.nextAmount': next ? money(next.amount) : money(0),
@@ -350,7 +411,7 @@ function fill(text, p, extra) { const m = fieldMap(p, extra); return String(text
 
 /* ---------- leads + stages ---------- */
 function upsertContact(d) {
-  let c = d.email && S.contacts.find(x => x.email && x.email.toLowerCase() === d.email.toLowerCase());
+  let c = d.email && contactByEmail(d.email);
   if (!c) { c = { id: uid('c'), name: d.name || 'New contact', partnerName: d.partnerName || '', email: d.email || '', phone: d.phone || '', tags: [], notes: '', created: nowISO() }; S.contacts.push(c); }
   else { if (d.phone && !c.phone) c.phone = d.phone; if (d.partnerName && !c.partnerName) c.partnerName = d.partnerName; }
   return c;
@@ -422,7 +483,7 @@ function createLead(d, opt = {}) {
   const c = upsertContact(d);
   const p = {
     id: uid('p'), contactId: c.id, name: d.projectName || `${coupleName(c)}${d.type && d.type !== 'Event' ? ' ' + d.type : ''}`, type: d.type || 'Event',
-    stage: 'inquiry', status: 'active', eventDate: d.eventDate || '', venue: d.venue || '', city: d.city || '', source: d.source || 'Other', services: d.services || 'photo',
+    stage: 'inquiry', status: 'active', eventDate: d.eventDate || '', venue: d.venue || '', city: d.city || '', source: d.source || 'Other', ...(d.referrer ? { referrer: String(d.referrer).trim().slice(0, 80) } : {}), services: d.services || 'photo',
     budget: d.budget || '', packageId: d.packageId || '', estValue: Number(d.estValue) || 0, notes: d.notes || '', team: [], created: opt.ts || nowISO(), stageAt: opt.ts || nowISO(),
     firstResponseAt: null, bookedAt: null, timeline: [], shots: [], vendors: [], deliverables: [], activity: [], portalToken: typeof mkToken === 'function' ? mkToken() : ''
   };
@@ -478,9 +539,10 @@ function ensureStages() {
   m.noshowStage = true; if (sts.some(s => s.id === 'noshow')) return true;
   const i = sts.findIndex(s => s.id === 'consult'); sts.splice(i >= 0 ? i + 1 : 1, 0, { id: 'noshow', name: 'No-show or canceled', kind: 'lead', side: true }); return true;
 }
+const apptCtx = a => ({ apptId: a.id, typeId: a.typeId || '', title: a.title || '', plain: !!a.plain });
 function cancelAppt(a, opt = {}) {
   a.status = 'cancelled'; const p = a.projectId && proj(a.projectId); if (!p) return;
-  log(p, 'appt', `${a.title} cancelled${opt.by === 'client' ? ' by the client' : ''}`); emit('appointment.cancelled', p, { session: a.title, start: a.start, by: opt.by || 'studio', host: a.hostId || '' });
+  log(p, 'appt', `${a.title} cancelled${opt.by === 'client' ? ' by the client' : ''}`); emit('appointment.cancelled', p, { session: a.title, start: a.start, by: opt.by || 'studio', host: a.hostId || '' }, apptCtx(a));
   if (p.status === 'active' && (p.stage === 'consult' || stage(p.stage).role === 'call')) setStage(p, 'noshow', { auto: true, why: MOVE_WHY.noshow });
 }
 function advance(p, id, opt) { const to = pipeStageFor(p, id); if (stageIdx(to) > stageIdx(p.stage)) setStage(p, to, Object.assign({ auto: true, why: MOVE_WHY[id] }, opt)); }
@@ -492,8 +554,8 @@ function ensureDeliverables(p) {
 }
 function okItems() {
   const out = [], who = pid => coupleName(contactOf(proj(pid)));
-  S.runs.filter(r => r.status === 'active' && proj(r.projectId)).forEach(r => { const st = r.steps.find(x => x.status === 'approval'); if (st && st.type === 'quote') { const pr = quoteOf(st); if (!pr || pr.status === 'draft') out.push({ k: 'quote', id: r.id, pr: pr ? pr.id : '', pid: r.projectId, who: who(r.projectId), what: 'Proposal: ' + (pr ? pr.packageIds.map(i => (pkg(i) || {}).name).filter(Boolean).join(', ') : 'ready to make') }); } else if (st) out.push({ k: 'run', id: r.id, pid: r.projectId, who: who(r.projectId), what: stepText(st).replace(/^Send email( · asks you first)?: /, 'Email: ').replace(/^Send text message: /, 'Text: '), mail: st.type === 'email' || st.type === 'text' }); });
-  S.messages.filter(m => m.status === 'queued' && !m.autoGo && proj(m.projectId)).forEach(m => out.push({ k: 'msg', id: m.id, pid: m.projectId, who: who(m.projectId), what: (m.reply ? 'Reply to a new lead: ' : 'Email: ') + (m.subject || 'No subject'), mail: true }));
+  S.runs.filter(r => r.status === 'active' && proj(r.projectId)).forEach(r => { const st = r.steps.find(x => x.status === 'approval'); if (st && st.type === 'quote') { const pr = quoteOf(st); if (!pr || pr.status === 'draft') out.push({ k: 'quote', id: r.id, pr: pr ? pr.id : '', pid: r.projectId, who: who(r.projectId), what: 'Proposal: ' + (pr ? pr.packageIds.map(i => (pkg(i) || {}).name).filter(Boolean).join(', ') : 'ready to make') }); } else if (st) out.push({ k: 'run', id: r.id, pid: r.projectId, who: who(r.projectId), what: stepText(st).replace(/^Send email( · asks you first)?: /, 'Email: ').replace(/^Send text message: /, 'Text: '), mail: st.type === 'email' || st.type === 'text' || st.type === 'send' }); });
+  S.messages.filter(m => m.status === 'queued' && !m.autoGo && proj(m.projectId)).forEach(m => out.push({ k: 'msg', id: m.id, pid: m.projectId, who: who(m.projectId), what: (m.draft ? 'Email to finish: ' : m.reply ? 'Reply to a new lead: ' : 'Email: ') + (m.subject || 'No subject'), mail: !m.draft, draft: !!m.draft }));
   S.projects.filter(p => p.tlDraft && p.status === 'active').forEach(p => out.push({ k: 'tl', id: p.id, pid: p.id, who: coupleName(contactOf(p)), what: 'Timeline drafted from their answers' }));
   S.contracts.filter(c => c.status === 'signed' && proj(c.projectId) && proj(c.projectId).status === 'active').forEach(c => out.push({ k: 'sign', id: c.id, pid: c.projectId, who: who(c.projectId), what: 'Signed the contract. It needs your signature' }));
   return out;
@@ -564,6 +626,17 @@ function buildSchedule(total, plan, p, base = today()) {
   });
 }
 function nextInvNumber() { const n = (S.settings.invoiceSeq || 1000) + 1; S.settings.invoiceSeq = n; return 'INV-' + n; }
+/* Money and leads from an old CRM do not always say when. Those are kept, and left out of every "this month" and "this year" number:
+   guessing a date (above all today's) makes six years of income look like one good month. All time still counts them. */
+const payDated = (inv, x) => !x.undated && !(inv.imp && x.label === 'Paid before import' && !x.dated);
+let IMPDAY = null;   // the day each import ran, for leads that came in before this was kept track of
+function leadDated(p) {
+  if (p.books || p.undated) return false; if (!p.imp || p.dated) return true;
+  const m = S.settings.meta, l = m.imports || (m.lastImport ? [m.lastImport] : []); if (!IMPDAY || IMPDAY.l !== l || IMPDAY.n !== l.length) { IMPDAY = { l, n: l.length, by: {} }; l.forEach(x => { IMPDAY.by[x.id] = x.at ? dayOf(x.at) : ''; }); }
+  return !IMPDAY.by[p.imp] || dayOf(p.created) !== IMPDAY.by[p.imp];
+}
+// Someone by any email they use: their own, or one kept with them (a partner's, a second address).
+const contactByEmail = e => { e = String(e || '').trim().toLowerCase(); return e ? S.contacts.find(x => x.email && x.email.toLowerCase() === e) || S.contacts.find(x => (x.also || []).includes(e)) : undefined; };
 function newInvoice(p, d = {}) {
   const plan = S.planTpls.find(x => x.id === d.planTplId) || S.planTpls[0];
   const inv = { id: uid('i'), number: nextInvNumber(), projectId: p.id, title: d.title || 'Invoice', items: d.items || [], discount: d.discount || null, taxRate: d.taxRate != null ? d.taxRate : S.settings.taxRate, planTplId: plan.id, schedule: [], status: 'draft', autopay: false, notes: d.notes || '', created: d.ts || nowISO(), sentAt: null, viewedAt: null, payLink: '' };
@@ -721,6 +794,7 @@ function fillLead(p, d) {
   const c = S.contacts.find(x => x.id === p.contactId);
   if (c) { if (d.name && (!c.name || c.name === c.email || c.name === 'New contact')) c.name = d.name; ['partnerName', 'phone', 'address', 'email'].forEach(k => { if (d[k] && !c[k]) c[k] = d[k]; }); }
   ['eventDate', 'venue', 'budget', 'services'].forEach(k => { if (d[k]) p[k] = d[k]; });
+  if (d.referrer && !p.referrer) p.referrer = String(d.referrer).trim().slice(0, 80);
   if (d.notes && !String(p.notes || '').includes(d.notes)) p.notes = p.notes ? p.notes + '\n\n' + d.notes : d.notes;
 }
 function formExtras(p, form, answers, d) {
@@ -791,12 +865,12 @@ function leadLooksFake(form, answers) {
 function submitLeadForm(form, answers, opt = {}) {
   const d = formLeadData(form, answers); let p = null;
   if (opt.join && d.email) {
-    const c = S.contacts.find(x => x.email && x.email.toLowerCase() === String(d.email).toLowerCase());
+    const c = contactByEmail(d.email);
     p = (c && S.projects.find(x => x.contactId === c.id && x.status === 'active' && Date.now() - new Date(x.created).getTime() < 6 * 36e5 && S.appts.some(a => a.projectId === x.id) && !S.formSends.some(s => s.projectId === x.id && s.formId === form.id))) || null;
   }
   // The same person sending the same form again within a day updates their lead; it does not make a second one.
   if (!p && d.email && (form.spam || {}).dup !== false) {
-    const c = S.contacts.find(x => x.email && x.email.toLowerCase() === String(d.email).toLowerCase()), old = c && S.projects.find(x => x.contactId === c.id && x.status === 'active' && Date.now() - new Date(x.created).getTime() < 864e5 && S.formSends.some(s => s.projectId === x.id && s.formId === form.id && !s.part));
+    const c = contactByEmail(d.email), old = c && S.projects.find(x => x.contactId === c.id && x.status === 'active' && Date.now() - new Date(x.created).getTime() < 864e5 && S.formSends.some(s => s.projectId === x.id && s.formId === form.id && !s.part));
     if (old) { const fs = S.formSends.filter(s => s.projectId === old.id && s.formId === form.id).pop(); fillLead(old, d); formExtras(old, form, answers, d); fs.answers = answers; fs.submittedAt = nowISO(); log(old, 'form', `Sent "${form.name}" again`); return old; }
   }
   if (p) { fillLead(p, d); log(p, 'form', `Answered "${form.name}"`); }
@@ -939,15 +1013,23 @@ function taskReminders() {
   return changed;
 }
 
+/* ---------- starter content the owner can clear out ----------
+   These emails are sent by Elevate itself (receipts, booking confirmations, payment reminders), so they can be reworded but not removed. */
+const SYSTEM_EMAILS = ['autoreply', 'appt', 'apptRemind', 'invoice', 'receipt', 'reminder', 'overdue', 'autopayfail', 'gallery'];
+const starterWf = w => !!w.from || /^wf\d+$/.test(w.id), starterMail = t => /^e\d+$/.test(t.id), mailLocked = t => SYSTEM_EMAILS.includes(t.key);
+const mailUsedBy = id => S.workflows.filter(w => (w.steps || []).some(s => s.type === 'email' && s.tplId === id));
+// Deleting a template never breaks a workflow that uses it: the words move into that workflow first.
+function dropMail(id) { const t = S.emailTpls.find(x => x.id === id); if (!t || mailLocked(t)) return false; const keep = s => { if (s.type === 'email' && s.tplId === id) Object.assign(s, { tplId: '', subject: t.subject, body: t.body }); }; S.workflows.forEach(w => (w.steps || []).forEach(keep)); S.runs.filter(r => r.status === 'active').forEach(r => r.steps.forEach(keep)); S.emailTpls = S.emailTpls.filter(x => x.id !== id); return true; }
+
 /* ---------- workflows ---------- */
 const UNIT = { minutes: 6e4, hours: 36e5, days: 864e5 };
-const TRIGGERS = { lead_created: 'A new lead arrives', stage_entered: 'A lead enters a stage', contract_signed: 'A contract is signed', payment_received: 'A payment is received', appointment_booked: 'A call or session is booked', form_submitted: 'A questionnaire is submitted', invoice_sent: 'An invoice is sent', proposal_accepted: 'A proposal is accepted', message_received: 'The client sends a message', payment_failed: 'A payment fails', appointment_cancelled: 'A call or session is cancelled', appointment_rescheduled: 'A call or session is moved', tag_added: 'A tag is added to the contact', marked_lost: 'A lead is marked lost', no_reply: 'A lead has not replied for some days', before_date: 'A date is coming up', manual: 'Started by hand' };
-const STEP_TYPES = { email: 'Send email', task: 'Create task', text: 'Send text message', claude: 'Leave a job for Claude', form: 'Send questionnaire', stage: 'Move to stage', tag: 'Tag the contact', meta: 'Send event to Meta', app: 'Do something in another app' };
+const TRIGGERS = { lead_created: 'A new lead arrives', stage_entered: 'A lead enters a stage', contract_signed: 'A contract is signed', payment_received: 'A payment is received', appointment_booked: 'A call or session is booked', appointment_ended: 'A call or session ends', form_submitted: 'A questionnaire is submitted', invoice_sent: 'An invoice is sent', proposal_accepted: 'A proposal is accepted', message_received: 'The client sends a message', payment_failed: 'A payment fails', appointment_cancelled: 'A call or session is cancelled', appointment_rescheduled: 'A call or session is moved', tag_added: 'A tag is added to the contact', marked_lost: 'A lead is marked lost', no_reply: 'A lead has not replied for some days', before_date: 'A date is coming up', manual: 'Started by hand' };
+const STEP_TYPES = { email: 'Send email', task: 'Create task', text: 'Send text message', claude: 'Leave a job for Claude', form: 'Send questionnaire', send: 'Send a link, file or document', stage: 'Move to stage', tag: 'Tag the contact', meta: 'Send event to Meta', app: 'Do something in another app' };
 // Steps the workflow map adds. A workflow has no limit on steps, and an "If / else" step sends the client down one of two paths.
-const STEP_MORE = { quote: 'Create a proposal', if: 'If / else', wait: 'Wait', note: 'Add a note', untag: 'Remove a tag', list: 'Add to the email list', start: 'Start another workflow', stop: 'End this workflow' };
+const STEP_MORE = { quote: 'Create a proposal', if: 'If / else', wait: 'Wait', until: 'Wait until something happens', note: 'Add a note', untag: 'Remove a tag', list: 'Add to the email list', start: 'Start another workflow', stop: 'End this workflow' };
 const STEP_ALL = Object.assign({}, STEP_TYPES, STEP_MORE);
 // What an "If / else" step can check. The second item says what the check needs: a stage, some words, or a number.
-const WF_TESTS = { stage: ['Stage is', 'stage'], not_stage: ['Stage is not', 'stage'], booked: ['Has booked'], not_booked: ['Has not booked'], tag: ['Has the tag', 'text'], no_tag: ['Does not have the tag', 'text'], replied: ['Has replied since this workflow started'], not_replied: ['Has not replied since this workflow started'], paid: ['Has paid something'], not_paid: ['Has paid nothing'], signed: ['Has signed a contract'], not_signed: ['Has not signed a contract'], has_date: ['Has an event date'], no_date: ['Has no event date'], date_open: ['Their date is open'], date_taken: ['Their date is taken'], place: ['Is in this state or country', 'text'], no_place: ['Did not say where it is'], near: ['Miles from home: up to', 'number'], far: ['Miles from home: more than', 'number'], date_within: ['Event is within this many days', 'number'], source: ['Lead source or ad contains', 'text'], answer: ['Any answer or detail contains', 'text'], said: ['Gave this exact answer', 'answer'] };
+const WF_TESTS = { stage: ['Stage is', 'stage'], not_stage: ['Stage is not', 'stage'], booked: ['Has booked'], not_booked: ['Has not booked'], tag: ['Has the tag', 'text'], no_tag: ['Does not have the tag', 'text'], replied: ['Has replied since this workflow started'], not_replied: ['Has not replied since this workflow started'], paid: ['Has paid something'], not_paid: ['Has paid nothing'], form_done: ['Has filled in this form', 'form'], not_form_done: ['Has not filled in this form', 'form'], call: ['Has a call or session coming up'], no_call: ['Has no call or session coming up'], signed: ['Has signed a contract'], not_signed: ['Has not signed a contract'], has_date: ['Has an event date'], no_date: ['Has no event date'], date_open: ['Their date is open'], date_taken: ['Their date is taken'], place: ['Is in this state or country', 'text'], no_place: ['Did not say where it is'], near: ['Miles from home: up to', 'number'], far: ['Miles from home: more than', 'number'], date_within: ['Event is within this many days', 'number'], source: ['Lead source or ad contains', 'text'], answer: ['Any answer or detail contains', 'text'], said: ['Gave this exact answer', 'answer'] };
 function wfTest(t, p, run) {
   const k = t.k, neg = /^(not_|no_)/.test(k), v = String(t.v == null ? '' : t.v).trim().toLowerCase(), c = contactOf(p);
   const is = (() => {
@@ -957,6 +1039,8 @@ function wfTest(t, p, run) {
     if (k === 'replied' || k === 'not_replied') return (S.messages || []).concat(S.texts || []).some(m => m.projectId === p.id && m.dir === 'in' && m.ts > run.startedAt);
     if (k === 'paid' || k === 'not_paid') return S.invoices.some(i => i.projectId === p.id && (i.schedule || []).some(x => x.paidAt));
     if (k === 'signed' || k === 'not_signed') return S.contracts.some(x => x.projectId === p.id && (x.status === 'signed' || x.status === 'countersigned'));
+    if (k === 'form_done' || k === 'not_form_done') return formDone(p, t.v);
+    if (k === 'call' || k === 'no_call') return S.appts.some(a => a.projectId === p.id && a.status !== 'cancelled' && a.start >= remindLimit(0));
     if (k === 'has_date' || k === 'no_date') return !!p.eventDate;
     if (k === 'date_open') return !!p.eventDate && p.eventDate >= today() && !conflictsFor(p).length;
     if (k === 'date_taken') return conflictsFor(p).length > 0;
@@ -973,15 +1057,37 @@ function wfTest(t, p, run) {
 }
 function wfIf(s, p, run) { const ts = (s.tests || []).filter(t => WF_TESTS[t.k]); if (!ts.length) return true; return s.any ? ts.some(t => wfTest(t, p, run)) : ts.every(t => wfTest(t, p, run)); }
 function wfTestText(t) { const d = WF_TESTS[t.k]; if (!d) return ''; if (t.k === 'near') return 'It is within ' + (t.v || 0) + ' miles of home'; if (t.k === 'far') return 'It is more than ' + (t.v || 0) + ' miles from home'; if (t.k === 'place') return 'It is in ' + (t.v || ''); if (t.k === 'said') { const [fid, qid] = String(t.f || '').split('|'), q = ((S.forms.find(f => f.id === fid) || {}).fields || []).find(f => f.id === qid); return '"' + (q ? q.label : 'a question') + '" is ' + (t.v || ''); }
+  if (d[1] === 'form') return d[0].replace('this form', '"' + ((S.forms.find(f => f.id === t.v) || {}).name || 'a form') + '"');
   return d[0] + (d[1] === 'stage' ? ' ' + stage(t.v).name : d[1] ? ' ' + (t.v == null ? '' : t.v) : ''); }
 // A step inside a path is left out when the client went down the other path (or when the "If" it hangs from was itself left out).
 function wfOffPath(run, s) { let cur = s; for (let n = 0; n < 30 && cur.in; n++) { const par = run.steps.find(x => x.id === cur.in); if (!par) return false; if (par.status === 'skipped') return true; if ((cur.path === 'no') === !!par.result) return true; cur = par; } return false; }
 const META_EVENTS = [['Lead', 'Lead'], ['Schedule', 'Schedule (call booked)'], ['Purchase', 'Purchase (with the booking value)']];
+const formDone = (p, id) => S.formSends.some(x => x.projectId === p.id && x.formId === id && (x.submittedAt || x.status === 'submitted' || x.status === 'completed'));
+/* "Wait until something happens": holds a client at this step until they do the thing, or until the longest wait is over (0 = as long as it takes). */
+const WF_UNTIL = { form: 'They fill in a form', signed: 'They sign the contract', paid: 'A payment comes in', call: 'They book a call or session', reply: 'They reply', booked: 'They book you' };
+const lastDone = run => run.steps.filter(x => x.doneAt).map(x => x.doneAt).sort().pop() || run.startedAt;
+function untilMet(s, p, run) {
+  const since = lastDone(run), k = s.until || 'form';
+  if (k === 'form') return s.formId ? formDone(p, s.formId) : S.formSends.some(x => x.projectId === p.id && x.submittedAt && x.submittedAt > run.startedAt);
+  if (k === 'signed') return wfTest({ k: 'signed' }, p, run); if (k === 'booked') return !!p.bookedAt; if (k === 'reply') return repliedSince(p, since);
+  if (k === 'paid') return S.invoices.some(i => i.projectId === p.id && (i.schedule || []).some(x => x.paidAt && x.paidAt > since));
+  if (k === 'call') return S.appts.some(a => a.projectId === p.id && a.status !== 'cancelled' && (!s.typeId || a.typeId === s.typeId) && (a.start >= remindLimit(0) || String(a.created || '') > since));
+  return true;
+}
+const untilText = s => { const f = s.until === 'form' || !s.until ? S.forms.find(x => x.id === s.formId) : null, t = s.until === 'call' && s.typeId ? S.settings.sessionTypes.find(x => x.id === s.typeId) : null; return (WF_UNTIL[s.until || 'form'] || '').toLowerCase().replace('a form', f ? '"' + f.name + '"' : 'any form').replace('a call or session', t ? '"' + t.name + '"' : 'a call or session') + (Number(s.max) > 0 ? `, or ${s.max} ${Number(s.max) === 1 ? 'day passes' : 'days pass'}` : ''); };
+// A workflow about bookings can name one booking type. With none named, "is booked" means sales calls, as it always has.
+function bookHit(tr, type, ctx) { if (!/^appointment_/.test(type)) return true; if (!tr.typeId) return !(type === 'appointment_booked' && ctx.plain); if (tr.typeId === ctx.typeId) return true; const t = S.settings.sessionTypes.find(x => x.id === tr.typeId); return !!t && !ctx.typeId && t.name.trim().toLowerCase() === String(ctx.title || '').trim().toLowerCase(); }
+// Calls and sessions that finished in the last day start their workflows once. One that was cancelled, or already marked as missed, starts nothing.
+function apptsEnded() {
+  const now = remindLimit(0), from = remindLimit(-24); let changed = false;
+  S.appts.forEach(a => { if (a.ended || a.status === 'cancelled' || !a.end || a.end > now || a.end < from) return; a.ended = true; changed = true; const p = a.projectId && proj(a.projectId); if (p && a.outcome !== 'noshow') trigger('appointment_ended', p, apptCtx(a)); });
+  return changed;
+}
 function trigger(type, p, ctx = {}) {
   if (p && p.noAuto) return;   // an imported project stays quiet until the studio turns automation on for it
-  S.workflows.filter(w => w.active && w.trigger.type === type && (type !== 'stage_entered' || stageHit(w.trigger.stageId, ctx.stageId, ctx.from)) && (type !== 'payment_received' || !w.trigger.firstOnly || ctx.first)
+  S.workflows.filter(w => w.active && w.trigger.type === type && bookHit(w.trigger, type, ctx) && (type !== 'stage_entered' || stageHit(w.trigger.stageId, ctx.stageId, ctx.from)) && (type !== 'payment_received' || !w.trigger.firstOnly || ctx.first)
     && (type !== 'tag_added' || !String(w.trigger.tag || '').trim() || String(w.trigger.tag).trim().toLowerCase() === String(ctx.tag || '').trim().toLowerCase())
-    && (type !== 'form_submitted' || !w.trigger.formId || w.trigger.formId === ctx.formId)).forEach(w => startRun(w, p, type === 'stage_entered' ? { stageId: ctx.stageId } : {}));
+    && (type !== 'form_submitted' || !w.trigger.formId || w.trigger.formId === ctx.formId)).forEach(w => startRun(w, p, { stageId: type === 'stage_entered' ? ctx.stageId : '', apptId: ctx.apptId }));
 }
 /* A workflow that starts on a standard stage also starts when a lead enters a stage of its own pipeline that means the same thing
    (once, not again when it moves between two stages of that meaning). */
@@ -998,12 +1104,13 @@ function timeTriggers(td) {
   for (const w of ws) { const days = Math.max(1, Number(w.trigger.days) || 3);
     for (const p of S.projects) { if (p.status !== 'active' || p.noAuto) continue; const seen = p.wfAt || {};
       if (w.trigger.type === 'no_reply') { const out = lastOut[p.id]; if (!out || stage(p.stage).kind !== 'lead' || (lastIn[p.id] || '') > out || dayDiff(td, dayOf(out)) < days || seen[w.id] === out) continue; p.wfAt = Object.assign({}, seen, { [w.id]: out }); startRun(w, p, { force: !!w.again }); changed = true; }
-      else { if (!p.eventDate || p.eventDate < td || dayDiff(p.eventDate, td) > days || seen[w.id] === p.eventDate) continue; if (w.trigger.booked !== false && !p.bookedAt) continue; p.wfAt = Object.assign({}, seen, { [w.id]: p.eventDate }); startRun(w, p, { force: true }); changed = true; } } }
+      else { const at = wfDate(p, w.trigger.field); if (!at || at < td || dayDiff(at, td) > days || seen[w.id] === at) continue; if (w.trigger.booked !== false && !p.bookedAt) continue; p.wfAt = Object.assign({}, seen, { [w.id]: at }); startRun(w, p, { force: true }); changed = true; } } }
   return changed;
 }
 function startRun(w, p, opt = {}) {
   if (!opt.force && S.runs.some(r => r.wfId === w.id && r.projectId === p.id && (!w.again || r.status === 'active'))) return null;   // once per client, unless the workflow is set to run again
   const run = { id: uid('r'), wfId: w.id, name: w.name, onLost: w.trigger.type === 'marked_lost', stopWhenBooked: !!w.stopWhenBooked, stopOnReply: !!w.stopOnReply, why: (TRIGGERS[w.trigger.type] || '').toLowerCase(), stopOnLeave: !!w.stopOnLeave && w.trigger.type === 'stage_entered', stageId: opt.stageId || w.trigger.stageId || '', projectId: p.id, startedAt: opt.ts || nowISO(), status: 'active', steps: w.steps.map(s => Object.assign(clone(s), { status: 'pending', dueAt: null, doneAt: null })) };
+  if (opt.apptId) { run.apptId = opt.apptId; if (w.trigger.type === 'appointment_ended') run.afterCall = true; }
   S.runs.push(run); log(p, 'workflow', `Workflow started: ${w.name}`, opt.ts); if (!opt.ts) autoLog(p, `Started the workflow "${w.name}"`, TRIGGERS[w.trigger.type] || 'Started by hand'); return run;
 }
 function stepDue(step, run, p) {
@@ -1012,14 +1119,21 @@ function stepDue(step, run, p) {
     const prev = run.steps.filter(s => s.doneAt).map(s => s.doneAt).sort().pop() || run.startedAt;
     return new Date(new Date(prev).getTime() + d.n * UNIT[d.unit]).toISOString();
   }
-  if (!p.eventDate) return null;
-  const day = addDays(p.eventDate, d.anchor === 'before_event' ? -d.n : d.n);
+  if (d.anchor === 'before_appt' || d.anchor === 'after_appt') { const a = runAppt(run, p); if (!a) return null; const at = d.anchor === 'before_appt' ? a.start : a.end || a.start; return new Date(pd(at.slice(0, 10)).getTime() + hm(at.slice(11, 16)) * 6e4 + (d.anchor === 'before_appt' ? -1 : 1) * d.n * UNIT[d.unit]).toISOString(); }
+  const base = d.anchor === 'before_field' || d.anchor === 'after_field' ? wfDate(p, d.field) : p.eventDate; if (!base) return null;
+  const day = addDays(base, /^before/.test(d.anchor) ? -d.n : d.n);
   return new Date(pd(day).getTime() + 9 * 36e5).toISOString();
 }
+// The booking a run is about: the one that started it, or the client's next one.
+const runAppt = (run, p) => (run.apptId ? S.appts.find(a => a.id === run.apptId && a.status !== 'cancelled') : S.appts.filter(a => a.projectId === p.id && a.status !== 'cancelled' && a.start >= remindLimit(0)).sort((a, b) => a.start.localeCompare(b.start))[0]) || null;
+const runFill = (text, p, run, extra) => fill(text, p, Object.assign(run && run.apptId ? apptMap(S.appts.find(a => a.id === run.apptId) || null) : {}, extra || {}));
+// Why a step has no time yet, in words, for the list of what is running.
+const dueWhy = s => { const a = (s.delay || {}).anchor || ''; return s.type === 'until' ? 'Waiting until ' + untilText(s) : /_appt$/.test(a) ? 'Waiting for a call or session to be booked' : /_field$/.test(a) ? 'Waiting for a date: ' + wfDateName(s.delay.field) : /_event$/.test(a) ? 'Waiting on the event date' : 'Waiting'; };
 function delayText(d) {
   if (!d || (d.anchor === 'after_prev' && !d.n)) return 'Right away';
   if (d.anchor === 'after_prev') return `Wait ${d.n} ${d.n === 1 ? d.unit.slice(0, -1) : d.unit}`;
-  return `${d.n} days ${d.anchor === 'before_event' ? 'before' : 'after'} the event`;
+  const u = `${d.n} ${/_appt$/.test(d.anchor) ? (d.n === 1 ? String(d.unit || 'days').slice(0, -1) : d.unit || 'days') : d.n === 1 ? 'day' : 'days'} ${/^before/.test(d.anchor) ? 'before' : 'after'} `;
+  if (/_appt$/.test(d.anchor)) return u + (d.anchor === 'before_appt' ? 'the call or session' : 'the call or session ends'); return u + (/_field$/.test(d.anchor) ? wfDateName(d.field).replace(/^The /, 'the ') : 'the event');
 }
 function stepText(s) {
   if (s.type === 'email') { const t = S.emailTpls.find(x => x.id === s.tplId); return 'Send email: ' + (t ? t.name : s.subject || (s.body ? 'Untitled' : 'template missing')); }
@@ -1034,6 +1148,8 @@ function stepText(s) {
   if (s.type === 'claude') return 'Job for Claude: ' + (s.title || '');
   if (s.type === 'if') return 'If ' + ((s.tests || []).map(wfTestText).filter(Boolean).join(s.any ? ' or ' : ' and ') || 'always');
   if (s.type === 'wait') return 'Wait';
+  if (s.type === 'until') return 'Wait until ' + untilText(s);
+  if (s.type === 'send') return 'Send ' + sendWhat(s);
   if (s.type === 'note') return 'Add a note: ' + (s.title || '');
   if (s.type === 'untag') return 'Remove tag: ' + (s.title || '');
   if (s.type === 'list') return 'Add to the email list' + (s.title ? ', tag: ' + s.title : '');
@@ -1041,17 +1157,39 @@ function stepText(s) {
   if (s.type === 'stop') return 'End this workflow';
   return s.type;
 }
+/* ---------- the "Send" step: a booking link, a guide, or a document that is ready ---------- */
+const WF_SEND = { booking: 'A booking link', file: 'A file, such as a pricing guide', link: 'A link', proposal: 'Their proposal', invoice: 'Their invoice', contract: 'Their contract' };
+const SEND_DOC = { proposal: 'proposals', invoice: 'invoices', contract: 'contracts' };
+const SEND_MAIL = { booking: ['Pick a time', 'Hi {{client.firstName}},\n\nPick a time that suits you here: {{send.link}}\n\n{{studio.owner}}'], file: ['Here is the guide I mentioned', 'Hi {{client.firstName}},\n\nYou can read it here: {{send.link}}\n\nAsk me anything. I am happy to help.\n\n{{studio.owner}}'], link: ['Something for you', 'Hi {{client.firstName}},\n\nHere is the link: {{send.link}}\n\n{{studio.owner}}'], proposal: ['Your proposal is ready', 'Hi {{client.firstName}},\n\nYour proposal is ready to look through here: {{send.link}}\n\n{{studio.owner}}'], invoice: ['Your invoice', 'Hi {{client.firstName}},\n\nYour invoice is ready here: {{send.link}}\n\n{{studio.owner}}'], contract: ['Your agreement is ready to sign', 'Hi {{client.firstName}},\n\nYour agreement is ready to read and sign here: {{send.link}}\n\n{{studio.owner}}'] };
+function sendWhat(s) { const t = s.what === 'booking' && s.typeId ? S.settings.sessionTypes.find(x => x.id === s.typeId) : null; return s.what === 'file' ? 'a file: ' + (s.fileName || 'none chosen yet') : s.what === 'link' ? 'a link: ' + (s.url || 'none yet') : t ? 'the booking link for ' + t.name : (WF_SEND[s.what] || 'a link').toLowerCase().replace(/^their/, 'their'); }
+// The document to send: the newest one of that kind that is still a draft. Example prices never go out.
+function sendDoc(s, p) { const l = SEND_DOC[s.what]; if (!l) return null; return S[l].filter(x => x.projectId === p.id && x.status === 'draft' && !x.payerId && (s.what !== 'invoice' || invTotals(x).total > 0) && (s.what !== 'proposal' || ((x.packageIds || []).length && !quotePacks({ packageIds: x.packageIds }, p).some(k => k.example)))).pop() || null; }
+const sentSince = (s, p, run) => S[SEND_DOC[s.what]].some(x => x.projectId === p.id && x.status !== 'draft' && x.status !== 'void' && x.sentAt && x.sentAt > run.startedAt);
+function sendLink(s, p) {
+  const base = typeof PORTAL_BASE === 'string' ? PORTAL_BASE : '';
+  if (s.what === 'booking') { const t = S.settings.sessionTypes.find(x => x.id === s.typeId), all = fieldMap(p)['scheduler.link']; return t && t.slug && !calBooking() && /^http/.test(all) ? all + '/' + t.slug : all; }
+  if (s.what === 'link') return /^https?:\/\//i.test(s.url || '') ? s.url : '';
+  if (s.what === 'file') return s.fileUrl || (p.portalToken && s.fileId ? base + '/api/public/portal/' + p.portalToken + '/files/' + s.fileId : '');
+  return fieldMap(p)['portal.link'];
+}
+function sendRun(run, s, p, ts) {
+  const m = SEND_MAIL[s.what] || SEND_MAIL.link; let doc = null; if (SEND_DOC[s.what]) { doc = sendDoc(s, p); if (!doc) { s.status = 'pending'; delete s.asked; return false; } }
+  if (doc) { doc.via = 'email'; if (s.what === 'proposal') sendProposal(doc); else if (s.what === 'contract') sendContract(doc); else { sendInvoice(doc); emit('invoice.sent', p, { invoice: doc.number, total: invTotals(doc).total }); } }
+  if (s.what === 'file' && s.fileId && !s.fileUrl) { p.given = (p.given || []).filter(x => x !== s.fileId).concat(s.fileId).slice(-40); }   // this client's own link may open this file, and nobody else's
+  const x = { 'send.link': sendLink(s, p) }; sendEmail(p, { subject: runFill(s.subject || m[0], p, run, x), body: runFill(s.body || m[1], p, run, x) }, { auto: true, ts, quiet: true }); return true;
+}
 function execStep(run, s, p, ts) {
-  if (s.type === 'quote') { if (!quoteSend(run, s, p)) { s.status = 'approval'; return false; } }   // example prices, or no packages: it stays with the owner
+  if (s.type === 'send') { if (sendRun(run, s, p, ts) === false) return false; }
+  else if (s.type === 'quote') { if (!quoteSend(run, s, p)) { s.status = 'approval'; return false; } }   // example prices, or no packages: it stays with the owner
   else if (s.type === 'email' && wantsSamples(s) && !sampleWork()) { s.status = 'skipped'; s.doneAt = nowISO(); autoLog(p, 'Left out an email: "' + (s.subject || 'sample work') + '"', 'No links to your work are saved yet. Add them on the workflow.'); return true; }
   else if (s.type === 'email') {
     // An email step uses a saved template, or its own words (email sequences). The automatic first reply swaps to an away reply when one applies.
     const t = S.emailTpls.find(x => x.id === s.tplId), away = t && t.key === 'autoreply' ? awayReply() : null;
     const m = away || (t ? t : s.subject || s.body ? { subject: s.subject || '', body: s.body || '' } : null);
-    if (m) sendEmail(p, { subject: fill(m.subject, p), body: fill(m.body, p) }, { auto: true, ts, quiet: true });
+    if (m) { const msg = sendEmail(p, { subject: runFill(m.subject, p, run), body: runFill(m.body, p, run) }, { auto: true, ts, quiet: true, hold: !!s.draft }); if (s.draft) msg.draft = true; }   // a draft waits on Home for the owner to finish it
   }
-  else if (s.type === 'task') addTask({ title: fill(s.title, p), projectId: p.id, due: addDays(today(), Number(s.dueIn) || 0), auto: true });
-  else if (s.type === 'text') sendText(p, fill(s.title, p), { auto: true, ts });
+  else if (s.type === 'task') addTask({ title: runFill(s.title, p, run), projectId: p.id, due: addDays(today(), Number(s.dueIn) || 0), auto: true });
+  else if (s.type === 'text') sendText(p, runFill(s.title, p, run), { auto: true, ts });
   // Claude cannot be woken up from here. The job waits in a list Claude reads when the owner asks it to (or on a schedule set in Claude).
   else if (s.type === 'claude') { const t = addTask({ title: fill(s.title, p), projectId: p.id, due: today(), auto: true }); t.forClaude = true; }
   else if (s.type === 'form') sendForm(p, s.formId, { ts });
@@ -1122,12 +1260,13 @@ function approveStep(runId, idx, skip) {
   if (skip) { s.status = 'skipped'; s.doneAt = nowISO(); } else execStep(run, s, p);
   tick();
 }
-function runNow(runId) { const run = S.runs.find(r => r.id === runId); if (!run) return; const s = run.steps.find(x => x.status === 'pending'); if (s) s.dueAt = nowISO(); tick(); }
+function runNow(runId) { const run = S.runs.find(r => r.id === runId); if (!run) return; const s = run.steps.find(x => x.status === 'pending'); if (s) { s.dueAt = nowISO(); s.now = true; } tick(); }
 function tick(force) {
   if (HOSTED && !force) return false; /* the server runs automations in the hosted app */
   let changed = false; const td = today();
   if (ensureStages()) changed = true;
   if (ensureTypes()) changed = true;
+  if (apptsEnded()) changed = true;
   const off = autoPaused();   // "Pause everything": what starts now is kept, and nothing goes out (see heldItems in auto.js)
   for (const run of S.runs) {
     if (run.status !== 'active' || off) continue;
@@ -1141,10 +1280,16 @@ function tick(force) {
       if (s.in && wfOffPath(run, s)) { s.status = 'skipped'; changed = true; continue; }
       if (run.stopWhenBooked && p.bookedAt) { run.status = 'stopped'; changed = true; break; }
       if (run.stopOnLeave && run.stageId && p.stage !== run.stageId) { run.status = 'stopped'; changed = true; break; }   // the client moved on, so the sequence for that step ends
-      if (!s.dueAt) { s.dueAt = stepDue(s, run, p); if (s.dueAt) changed = true; }
+      if (run.afterCall) { const a = S.appts.find(x => x.id === run.apptId); if (!a || a.status === 'cancelled' || a.outcome === 'noshow') { run.status = 'stopped'; log(p, 'workflow', `Workflow stopped, the call did not happen: ${run.name}`); changed = true; break; } }   // marked as missed before this step came round
+      const anc = (s.delay || {}).anchor || 'after_prev';
+      if (/_appt$/.test(anc) && !s.now && run.apptId && !runAppt(run, p)) { s.status = 'skipped'; s.doneAt = nowISO(); autoLog(p, 'Left out a step: ' + stepText(s), 'The booking it was about was cancelled'); changed = true; continue; }
+      if (anc === 'before_appt' && !s.now) { const a = runAppt(run, p); if (a && a.start <= remindLimit(0)) { s.status = 'skipped'; s.doneAt = nowISO(); changed = true; continue; } }   // too late to say anything "before" it
+      if (s.type === 'until') { if (s.now || untilMet(s, p, run)) { s.result = true; s.status = 'done'; s.doneAt = nowISO(); changed = true; continue; } if (Number(s.max) > 0) { const end = new Date(new Date(lastDone(run)).getTime() + Number(s.max) * UNIT.days).toISOString(); if (s.dueAt !== end) { s.dueAt = end; changed = true; } if (end <= nowISO()) { s.result = false; s.doneAt = nowISO(); changed = true; if (s.then === 'stop') { s.status = 'done'; run.status = 'stopped'; log(p, 'workflow', `Workflow ended, nothing happened in time: ${run.name}`); break; } s.status = 'done'; continue; } } break; }
+      if (!s.dueAt || (anc !== 'after_prev' && !s.now)) { const due = stepDue(s, run, p); if (due !== s.dueAt) { s.dueAt = due; changed = true; } }   // counted from a date: it follows the date when the date moves
       if (!s.dueAt || new Date(s.dueAt).getTime() > Date.now()) break;
       if (run.stopOnReply && repliedSince(p, run.startedAt)) { run.status = 'stopped'; log(p, 'workflow', `Workflow stopped, they replied: ${run.name}`); changed = true; break; }
       if (geoTests(s) && milesFromHome(p) === undefined && typeof document === 'undefined') { if (!p.geoAsk) { p.geoAsk = true; changed = true; } break; }   // the server looks the place up, then this step runs
+      if (s.type === 'send' && SEND_DOC[s.what] && !sendDoc(s, p)) { if (sentSince(s, p, run)) { s.status = 'done'; s.doneAt = nowISO(); changed = true; continue; } if (!s.asked) { s.asked = true; addTask({ title: `Get the ${s.what} ready for ${coupleName(contactOf(p))}. The workflow "${run.name}" sends it as soon as it is saved.`, projectId: p.id, due: today(), auto: true }); changed = true; } break; }
       if (stepAsks(s, p)) { if (s.type === 'quote') quoteMake(run, s, p); s.status = 'approval'; changed = true; break; }
       execStep(run, s, p, s.dueAt); changed = true;
     }
@@ -1183,7 +1328,7 @@ function tick(force) {
       if (inv.autopay && dd <= 0 && typeof PORTAL_BASE !== 'string') { payPart(inv, part.id, { method: 'Autopay (test mode)' }); changed = true; continue; }
       if (!rem.on || p.noAuto || (p.autopay && p.autopay.on && dd >= 0)) continue;
       const kind = dd < -rem.after ? 'late' : (dd >= 0 && dd <= rem.before ? 'soon' : null);
-      if (kind && !(part.rem || {})[kind]) {
+      if (kind && !(part.rem || {})[kind] && !(part.said && dayDiff(td, ymd(new Date(part.said.at))) < 7)) {   // they say it is on its way: give it a week
         part.rem = Object.assign({}, part.rem, { [kind]: true });
         const tpl = S.emailTpls.find(t => t.key === (kind === 'late' ? 'overdue' : 'reminder'));
         const x = { 'payment.amount': money(part.amount), 'payment.due': fmtD(part.due), 'payment.label': part.label };
@@ -1215,7 +1360,7 @@ const hostById = id => hostList().find(h => h.id === id) || null;
 const hostName = id => { const h = hostById(id || HOST_ME); return h ? h.name : ''; };
 const hostsOf = type => { if (!type || (type.kind && type.kind !== 'one')) return [HOST_ME]; const ok = (type.hosts || []).filter(id => hostById(id)); return ok.length ? ok : [HOST_ME]; };
 const hostWins = (hid, dow) => { const av = S.settings.availability, h = hid === HOST_ME ? null : hostById(hid); return ((h && h.own && h.days ? h.days : av.days)[dow]) || []; };
-const hostExt = hid => (hid === HOST_ME ? (S.settings.availability.external || []).concat((S.settings.availability.own || []).filter(e => e.busy !== false)) : (hostById(hid) || {}).external) || [];   // your own calendar entries marked busy count like busy times from a connected calendar
+const hostExt = hid => ((hid === HOST_ME ? S.settings.availability : hostById(hid) || {}).gcalBusy || []).concat((hid === HOST_ME ? (S.settings.availability.external || []).concat((S.settings.availability.own || []).filter(e => e.busy !== false)) : (hostById(hid) || {}).external) || []);   // your own calendar entries marked busy count like busy times from a connected calendar
 const apptHost = a => a.hostId || HOST_ME;
 /* Open start times (minutes after midnight) for one event type on one day.
    One client at a time: the hosts' weekly hours, minus anything a host already has. Group: a time stays open until it is full.
@@ -1235,6 +1380,17 @@ const typeNotice = t => (t && t.minNoticeHrs !== '' && t.minNoticeHrs != null &&
 const typeMaxDays = t => (t && Number(t.maxDays) > 0 ? Number(t.maxDays) : Number(S.settings.availability.maxDays) || 30);
 const typeWins = (t, hid, dow) => (t && t.ownHours && t.days ? t.days[dow] || [] : hostWins(hid, dow));
 // A booking that is not a sales call (a coaching call with a client, say) stays out of show rates, close rates and the pipeline.
+// Held online? Then the host's own meeting link stands in for "Video call". A session on location or a phone call keeps its place.
+/* Paid outside Elevate. A Wise Quick Pay link takes the amount, the currency and a reference in its address; the amount always comes from the invoice. */
+const wiseOk = l => /^https:\/\/(www\.)?wise\.com\/pay\/(business|me)\/[A-Za-z0-9._@%-]{1,80}$/i.test(l || '');
+const wiseUrl = (l, amount, cur, ref) => (wiseOk(l) && Number(amount) > 0 ? `${l}?amount=${Math.round(Number(amount) * 100) / 100}&currency=${encodeURIComponent(cur || 'USD')}&description=${encodeURIComponent(String(ref || '').slice(0, 60))}` : '');
+// A client says they sent it. Nothing is marked paid here: the studio gets a task, and reminders for that payment rest for a week.
+let saidPaid = (inv, partId, by) => {
+  const part = inv.schedule.find(x => x.id === partId), p = proj(inv.projectId); if (!part || part.paidAt || part.said || !p) return;
+  part.said = { at: nowISO(), by: by || '' }; log(p, 'payment', `${by || 'The client'} says ${money(part.amount)} is on its way (${part.label}, invoice ${inv.number})`);
+  addTask({ title: `Check that ${money(part.amount)} from ${coupleName(contactOf(p))} arrived, then record it on invoice ${inv.number}`, projectId: p.id, due: today(), auto: true }); emit('payment.said', p, { amount: part.amount, payment: part.label });
+};
+const onlineType = t => { const l = String((t && t.location) || ''); return !l.trim() || (/video|zoom|meet|online|virtual|web|call|teams|skype|facetime/i.test(l) && !/phone/i.test(l)); };
 const salesAppt = a => !!a && !a.plain;
 function slotsHost(type, dateStr, skipId, hid) {
   const av = S.settings.availability, off = dayDiff(dateStr, today()), mini = type.kind === 'mini', dur = Number(type.duration) || 30;
@@ -1275,7 +1431,7 @@ function bookAppt(type, dateStr, mins, who, opt = {}) {
   let p = who.projectId ? proj(who.projectId) : null;
   // Someone you already know is never made into a new lead: the booking goes on the lead they have. For an event that is not a
   // sales call, or one that adds no leads, that is any lead of theirs, the newest first; otherwise the one that is still open.
-  if (!p && who.email) { const c = S.contacts.find(x => x.email && x.email.toLowerCase() === who.email.toLowerCase()); if (c) { const theirs = S.projects.filter(x => x.contactId === c.id); p = theirs.find(x => x.status === 'active') || (type.plain || type.noLead ? theirs.slice().sort((x, y) => String(y.created || '').localeCompare(String(x.created || '')))[0] : null) || null; } }
+  if (!p && who.email) { const c = contactByEmail(who.email); if (c) { const theirs = S.projects.filter(x => x.contactId === c.id); p = theirs.find(x => x.status === 'active') || (type.plain || type.noLead ? theirs.slice().sort((x, y) => String(y.created || '').localeCompare(String(x.created || '')))[0] : null) || null; } }
   if (!p && who.name && !type.noLead) {
     const pt = type.projType || '';   // a session type (engagement, boudoir, mini session) starts its own kind of project, dated the day of the session
     p = createLead(Object.assign({ name: who.name, email: who.email, phone: who.phone || '', source: 'Booking page', notes: who.notes || '' }, pt ? { type: pt, projectName: `${who.name} ${pt}`, eventDate: dateStr, estValue: Number(type.price) || 0 } : {}), { via: 'Booking page' });
@@ -1288,7 +1444,8 @@ function bookAppt(type, dateStr, mins, who, opt = {}) {
   // meeting made for this booking, else the host's own meeting link, else what the event type says.
   const hid = type.kind && type.kind !== 'one' ? HOST_ME : (who.hostId && hostsOf(type).includes(who.hostId) ? who.hostId : pickHost(type, dateStr, mins) || hostsOf(type)[0]), hh = hostById(hid);
   if (hid !== HOST_ME || hostsOf(type).length > 1) { a.hostId = hid; a.host = hostName(hid); }
-  if (opt.zoom && /^https:\/\//i.test(opt.zoom.url || '')) { a.location = opt.zoom.url; a.zoomId = String(opt.zoom.id || ''); a.zoomAt = a.start; }
+  if (opt.zoom && /^https:\/\//i.test(opt.zoom.url || '')) { a.location = opt.zoom.url; if (opt.zoom.meet) a.meet = true; else { a.zoomId = String(opt.zoom.id || ''); a.zoomAt = a.start; } }
+  else if (!onlineType(type)) { /* in person: the place on the event type stands */ }
   else if (hh && /^https:\/\//i.test(hh.link || '')) a.location = hh.link;
   else if (hid === HOST_ME && /^https:\/\//i.test((S.settings.availability || {}).link || '')) a.location = S.settings.availability.link;
   if (opt.zoomNote) a.zoomNote = String(opt.zoomNote).slice(0, 160);
@@ -1308,7 +1465,7 @@ function bookAppt(type, dateStr, mins, who, opt = {}) {
       const tpl = S.emailTpls.find(t => t.key === 'invoice'), x = { 'invoice.number': inv.number, 'payment.amount': money(invTotals(inv).total), 'payment.due': fmtD(today()) };
       if (tpl) sendEmail(p, { subject: fill(tpl.subject, p, x), body: fill(tpl.body, p, x) }, { auto: true });
     }
-    if (!type.plain) trigger('appointment_booked', p);   // workflows that start when a call is booked are for sales calls
+    trigger('appointment_booked', p, apptCtx(a));   // a workflow that names no booking type is for sales calls only (see bookHit)
   }
   return a;
 }
@@ -1318,7 +1475,7 @@ function moveAppt(a, dateStr, mins, opt = {}) {
   a.reminded = a.start <= remindLimit(Number(S.settings.availability.remindHrs == null ? 24 : S.settings.availability.remindHrs) || 0);
   if (!p) return a;
   log(p, 'appt', `${a.title} moved to ${fmtD(dateStr)} at ${hm12(mins)}${opt.by === 'client' ? ' by the client' : ''}`); apptEmail(p, a, 'appt');
-  emit('appointment.rescheduled', p, { session: a.title, start: a.start, end: a.end, by: opt.by || 'studio', host: a.hostId || '', location: a.location });
+  emit('appointment.rescheduled', p, { session: a.title, start: a.start, end: a.end, by: opt.by || 'studio', host: a.hostId || '', location: a.location }, apptCtx(a));
   if (p.status === 'active' && (p.stage === 'noshow' || ['noshow', 'cancelled', 'resched'].includes(stage(p.stage).role))) setStage(p, 'consult', { auto: true, why: MOVE_WHY.consult });
   return a;
 }
@@ -1339,14 +1496,14 @@ function externalBooking(d) {
   const start = isoLocal(d.start), src = d.source || 'Calendly'; if (!start) return { error: 'A start time is required.' };
   const had = d.key && S.appts.find(x => x.extKey === d.key); if (had) return { id: had.id, projectId: had.projectId, existing: true };   // the same booking sent twice is one booking
   const end = isoLocal(d.end) || isoLocal(new Date(new Date(d.start).getTime() + 30 * 6e4).toISOString()), email = String(d.email || '').trim(), name = String(d.name || '').trim() || email;
-  let p = null; if (email) { const c = S.contacts.find(x => x.email && x.email.toLowerCase() === email.toLowerCase()); if (c) p = S.projects.find(x => x.contactId === c.id && x.status === 'active'); }
+  let p = null; if (email) { const c = contactByEmail(email); if (c) p = S.projects.find(x => x.contactId === c.id && x.status === 'active'); }
   if (!p && name) { if (!S.settings.sources.includes(src)) S.settings.sources.push(src); p = createLead({ name, email, source: src }, { via: src }); if (d.tracking && Object.keys(d.tracking).length) p.tracking = d.tracking; }
   const a = { id: uid('a'), typeId: '', title: d.title || 'Call', projectId: p ? p.id : '', name, email, start, end, status: 'confirmed', notes: '', location: d.location || '', answers: (d.answers || []).slice(0, 8), token: '', created: nowISO(), ext: src, extKey: d.key || '', links: { cancel: d.cancelUrl || '', move: d.rescheduleUrl || '' }, reminded: true };   // the other tool sends its own confirmation and reminders
   S.appts.push(a);
   if (p) {
     log(p, 'appt', `${a.title} booked through ${src} for ${fmtD(start.slice(0, 10))} at ${hm12(hm(start.slice(11)))}`); emit('appointment.booked', p, { session: a.title, start, end, location: a.location, via: src });
     if (p.stage === 'noshow' || ['noshow', 'cancelled', 'resched', 'followup'].includes(stage(p.stage).role)) setStage(p, 'consult', { auto: true, why: MOVE_WHY.consult }); else if (stage(p.stage).kind === 'lead') advance(p, 'consult');   // booking again puts them back on "call booked"
-    trigger('appointment_booked', p);
+    trigger('appointment_booked', p, apptCtx(a));
   }
   return { id: a.id, projectId: a.projectId };
 }
@@ -1390,10 +1547,11 @@ const AUTO_LEVELS = [
 ];
 const autoLevel = () => (AUTO_LEVELS.some(l => l[0] === S.settings.autoLevel) ? S.settings.autoLevel : 'routine');
 const autoPaused = () => !!(S.settings.pause && S.settings.pause.on);
-const STEP_CLIENT = { email: 1, text: 1, form: 1, quote: 1, app: 1 };   // steps that can reach a client
+const STEP_CLIENT = { send: 1, email: 1, text: 1, form: 1, quote: 1, app: 1 };   // steps that can reach a client
 // Does this step wait for the owner? A proposal with example prices on it always does.
 function stepAsks(s, p) {
   if (s.type === 'quote' && quotePacks(s, p).some(k => k.example)) return true;
+  if (s.type === 'email' && s.draft) return false;   // a draft goes nowhere until the owner finishes it
   const lv = autoLevel(); if (lv === 'all') return false;
   return !!s.approve || (lv === 'ask' && !!STEP_CLIENT[s.type]);
 }
@@ -1408,13 +1566,14 @@ function autoLog(p, what, why, kind) {
 const MOVE_WHY = { responded: 'You wrote to them', booked: 'A payment came in', signed: 'They signed the contract', proposal: 'A proposal was sent', consult: 'They booked a call', noshow: 'The call was missed or cancelled', editing: 'The event date has passed', delivered: 'Everything on the delivery list is done' };
 const runWhy = run => `Workflow "${run.name}"${run.why ? ': ' + run.why : ''}`;
 function stepDid(s, p) {
-  if (s.type === 'email') { const t = S.emailTpls.find(x => x.id === s.tplId); return [(S.settings.email.mode === 'log' ? 'Wrote, but could not send because your email is not connected: "' : 'Emailed "') + fill((t || s).subject || (t ? t.name : ''), p) + '"', 'send']; }
+  if (s.type === 'email') { const t = S.emailTpls.find(x => x.id === s.tplId); return [(S.settings.email.mode === 'log' ? 'Wrote, but could not send because your email is not connected: "' : s.draft ? 'Left a draft for you to finish: "' : 'Emailed "') + fill((t || s).subject || (t ? t.name : ''), p) + '"', 'send']; }
   if (s.type === 'text') return ['Texted them', 'send'];
   if (s.type === 'form') return ['Sent a questionnaire: ' + ((S.forms.find(f => f.id === s.formId) || {}).name || ''), 'send'];
   if (s.type === 'quote') return ['Sent a proposal', 'send'];
   if (s.type === 'if') return ['Checked: ' + stepText(s) + '. ' + (s.result ? 'Yes' : 'No'), 'do'];
   if (s.type === 'task') return ['Added a task: ' + fill(s.title, p), 'do'];
-  if (s.type === 'wait') return null;
+  if (s.type === 'wait' || s.type === 'until') return null;
+  if (s.type === 'send') return ['Sent ' + sendWhat(s), 'send'];
   return [stepText(s), s.type === 'stage' ? 'move' : 'do'];
 }
 
@@ -1505,6 +1664,7 @@ function runHeld(run, p, now) {
   const off = s => { let cur = s; for (let n = 0; n < 30 && cur.in; n++) { const par = run.steps.find(x => x.id === cur.in); if (!par) return false; if (par.status === 'skipped') return true; const r = par.id in res ? res[par.id] : !!par.result; if ((cur.path === 'no') === r) return true; cur = par; } return false; };
   for (const s of run.steps) {
     if (s.status === 'approval') break; if (s.status !== 'pending' || off(s)) continue; const d = s.delay || { n: 0, unit: 'minutes', anchor: 'after_prev' };
+    if (s.type === 'until') { if (untilMet(s, p, run)) continue; break; } if (s.type === 'send' && SEND_DOC[s.what] && !sendDoc(s, p)) break;
     const due = s.dueAt || (d.anchor === 'after_prev' ? (first1 ? new Date(new Date(last).getTime() + d.n * UNIT[d.unit]).toISOString() : d.n ? '' : now) : stepDue(s, run, p));
     if (!due || due > now) break; first1 = false; if (s.type === 'if') { if (geoTests(s) && milesFromHome(p) === undefined) break; res[s.id] = wfIf(s, p, run); } if (s.type === 'stop') break; out.push([s, due]);
   }
@@ -1531,7 +1691,7 @@ function heldItems() {
 function resumeAll(pick) {
   const go = new Set(pick || []), now = nowISO(), td = today(); let n = 0, skipped = 0; const list = heldItems();
   const runs = {}; list.filter(h => h.k === 'step').forEach(h => { const [, r, s] = h.id.split(':'); (runs[r] = runs[r] || []).push(s); });
-  Object.keys(runs).forEach(id => { const run = S.runs.find(r => r.id === id); if (!run) return; runs[id].forEach(sid => { const s = run.steps.find(x => x.id === sid); if (go.has('step:' + id + ':' + sid)) s.dueAt = new Date(Date.now() + 9e4 * n++).toISOString();   // a minute and a half apart, never all at once
+  Object.keys(runs).forEach(id => { const run = S.runs.find(r => r.id === id); if (!run) return; runs[id].forEach(sid => { const s = run.steps.find(x => x.id === sid); if (go.has('step:' + id + ':' + sid)) { s.dueAt = new Date(Date.now() + 9e4 * n++).toISOString(); s.now = true; }   // a minute and a half apart, never all at once
     else { s.status = 'skipped'; s.doneAt = now; skipped++; } }); });
   list.forEach(h => {
     const yes = go.has(h.id), [, a, b, kind] = h.id.split(':'); if (h.k === 'step') return; if (yes) n++; else skipped++;
@@ -1700,20 +1860,36 @@ function readInquiry(m) {
   if (!out.subject) out.subject = String(m.subject || '').replace(/^\s*((fwd?|re):\s*)+/i, '').trim(); if (NOT_PERSON.test(out.email)) { out.email = ''; out.name = ''; }
   // "Label: value", or a label on one line and the value on the next.
   const lines = body.split('\n').map(l => l.replace(/\*/g, '').trim()), lab = re => { for (let i = 0; i < lines.length; i++) { const x = new RegExp('^(?:' + re + ')\\s*[:?]\\s*(.*)$', 'i').exec(lines[i]); if (x) { const v = x[1] || lines.slice(i + 1).find(Boolean) || ''; if (v && !/^[\w' ]{2,30}[:?]\s*$/.test(v)) return v.trim(); } } return ''; };
-  const nm = lab("(?:your |full |first |contact |client )?name(?:s)?(?: \\(.*?\\))?") || [lab('first name'), lab('last name')].filter(Boolean).join(' '); if (nm) out.name = nm.slice(0, 120); const em = lab('(?:your )?e-?mail(?: address)?'), e2 = /([^\s<>"(\[]+@[^\s<>")\]]+\.[a-z]{2,})/i.exec(em || ''); if (e2) out.email = e2[1].toLowerCase();
-  const ph = lab('(?:your )?(?:phone|mobile|cell|telephone)(?: number)?'); if (ph && ph.replace(/\D/g, '').length >= 7) out.phone = ph.slice(0, 40); else { const x = /(?:^|\s)(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\b/.exec(body); if (x) out.phone = x[1].trim(); }
+  const nm = (lab("(?:your |full |contact |client |couple'?s? |both )?(?:full )?names?(?: \\(.*?\\))?") || [lab('first name'), lab('last name')].filter(Boolean).join(' ') || lab("(?:first name|what(?:'s| is| are) your (?:full |first )?names?)")) || [lab('first name'), lab('last name')].filter(Boolean).join(' '); if (nm) out.name = nm.slice(0, 120); const em = lab("(?:your |contact |best |what(?:'s| is) your )?e-?mail(?: address)?"), e2 = /([^\s<>"(\[]+@[^\s<>")\]]+\.[a-z]{2,})/i.exec(em || ''); if (e2) out.email = e2[1].toLowerCase();
+  const ph = lab("(?:your |contact |best |what(?:'s| is) your )?(?:phone|mobile|cell|telephone)(?: number)?"); if (ph && ph.replace(/\D/g, '').length >= 7) out.phone = ph.slice(0, 40); else { const x = /(?:^|\s)(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\b/.exec(body); if (x) out.phone = x[1].trim(); }
   out.partnerName = lab("(?:partner|fianc[eé]+|spouse)(?:'?s)?(?: name)?").slice(0, 120); out.eventDate = readDate(lab('(?:event |wedding |session |preferred )?date(?: of (?:event|wedding))?')) || readDate(body); out.venue = lab('(?:event |wedding |ceremony )?(?:venue|location|place)(?: name)?(?: and location)?').slice(0, 200);
   if (!out.email) { const x = /([^\s<>"(\[]+@[^\s<>")\]]+\.[a-z]{2,})/i.exec(body); if (x && !NOT_PERSON.test(x[1])) out.email = x[1].toLowerCase(); }
   out.message = body.trim().slice(0, 6000); return out;
 }
+/* The form an owner already has on their website, sent here by whatever built it. Every tool packs its answers differently, so this
+   looks for "question and answer" pairs anywhere in what arrived, and falls back to the plain field names. Returns "Question: answer" lines. */
+function formLines(j) {
+  const val = v => { if (v == null) return ''; if (Array.isArray(v)) return v.map(val).filter(Boolean).join(', '); if (typeof v === 'object') { if (v.first || v.last) return [v.first, v.last].filter(Boolean).join(' '); if (v.year && v.month && v.day) return `${v.year}-${String(v.month).padStart(2, '0')}-${String(v.day).padStart(2, '0')}`; return val(v.label || v.labels || v.value || v.text || v.name || ''); } return typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v).trim(); };
+  const pairs = [], add = (k, v) => { k = String(k || '').replace(/<[^>]+>/g, ' ').replace(/[\s*:?]+$/g, '').replace(/\s+/g, ' ').trim().slice(0, 160); v = val(v).slice(0, 4000); if (k && v && pairs.length < 60 && !pairs.some(x => x[0].toLowerCase() === k.toLowerCase())) pairs.push([k, v]); };
+  // Typeform keeps the questions and the answers in two lists.
+  const tf = j && (j.form_response || (j.definition && j.answers ? j : null)); if (tf && Array.isArray(tf.answers)) { const qs = {}; (((tf.definition || {}).fields) || []).forEach(f => { qs[f.id || f.ref] = f.title; }); tf.answers.forEach(a => { const f = a.field || {}; add(qs[f.id] || qs[f.ref] || f.ref || a.type, a[a.type]); }); }
+  const LAB = ['label', 'question', 'title', 'field_label', 'fieldLabel', 'fieldName', 'name', 'key'], VAL = ['value', 'answer', 'response', 'fieldValue', 'text'];
+  const walk = (o, d) => { if (!o || typeof o !== 'object' || d > 6) return; if (Array.isArray(o)) { o.slice(0, 80).forEach(x => { if (x && typeof x === 'object' && !Array.isArray(x)) { const l = LAB.find(k => typeof x[k] === 'string' && x[k].trim()), v = VAL.find(k => x[k] != null && k !== l); if (l && v) { let y = x[v]; if (Array.isArray(y) && Array.isArray(x.options)) y = y.map(id => { const op = x.options.find(q => q && q.id === id); return op ? op.text || op.label : id; }); return add(x[l], y); } } walk(x, d + 1); }); return; }
+    Object.keys(o).slice(0, 80).forEach(k => { const x = o[k]; if (x && typeof x === 'object' && !Array.isArray(x)) { const l = LAB.slice(0, 5).find(q => typeof x[q] === 'string'), v = VAL.find(q => x[q] != null); if (l && v) return add(x[l], x[v]); } walk(x, d + 1); }); };
+  if (!pairs.length) walk(j, 0);
+  const SKIP = /(^|\s)(ids?|uuid|token|nonce|hash|ip|agent|referr?er|re ?captcha|captcha|honeypot|consent|utm|gclid|fbclid)(\s|$)|^(locale|language|created( at| date)?|updated( at)?|submitted( at)?|timestamp|time|url|link|slug|status|type|event|event type|version|form|form name|page( url| title)?|action|post|source|site|metasite|instance|revision|signature|subscription|domain|ok)$/i;
+  const flat = (o, d, name) => { if (!o || typeof o !== 'object' || d > 5) return; Object.keys(o).slice(0, 80).forEach(k => { const x = o[k], n = k.replace(/^(field|fields|form_fields|form|data|your)[:._\-\[]+/i, '').replace(/[\]\[]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-.:]+/g, ' ').replace(/\s[0-9a-f]{4,8}$/i, '').trim(); if (x && typeof x === 'object' && !Array.isArray(x)) { if (x.first || x.last) add(n || 'name', x); else flat(x, d + 1, n); return; } if (/^\d+$/.test(n) || !n || SKIP.test(n)) return; const v = val(x); if (v && !/^https?:\/\/\S+$/.test(v) && !/^[0-9a-f-]{24,}$/i.test(v)) add(n === 'value' ? name : n, v); }); };
+  if (!pairs.some(x => /mail|phone/i.test(x[0]) || /@/.test(x[1]))) flat(j, 0, '');
+  return pairs.map(x => x[0] + ': ' + x[1]).join('\n');
+}
 /* Makes the lead, or adds the email to the lead that person already has. Returns { id, was } or { error }. */
-function leadFromEmail(m, via) {
+function leadFromEmail(m, via, from) {
   const d = readInquiry(m), mid = String(m.mid || '').slice(0, 300); if (mid && S.messages.some(x => x.mid === mid)) return { error: 'This email is already here.' };
   if (!d.email && !d.name && !d.phone) { return { error: 'No name, email or phone number was found in it.' }; }
   const c = d.email && S.contacts.find(x => String(x.email || '').toLowerCase() === d.email), old = c && S.projects.filter(x => x.contactId === c.id && x.status === 'active').pop();
-  const p = old || createLead({ name: d.name || d.email || d.phone, email: d.email, phone: d.phone, partnerName: d.partnerName, eventDate: d.eventDate, venue: d.venue, source: 'Email', notes: '' }, { via: via || 'a forwarded email' });
+  const p = old || createLead({ name: d.name || d.email || d.phone, email: d.email, phone: d.phone, partnerName: d.partnerName, eventDate: d.eventDate, venue: d.venue, source: from || 'Email', notes: '' }, { via: via || 'a forwarded email' });
   S.messages.push({ id: uid('m'), projectId: p.id, dir: 'in', to: S.settings.studio.email, from: d.email, subject: (d.subject || '(no subject)').slice(0, 300), body: d.message || '(This email had no text.)', ts: nowISO(), status: 'received', read: false, via: 'email', mid });
-  if (!old) { p.notes = d.message.slice(0, 2000); autoLog(p, 'Made a lead from an email', 'You forwarded it to Elevate'); } log(p, 'email', 'Inquiry email added'); return { id: p.id, was: !!old };
+  if (!old) { p.notes = d.message.slice(0, 2000); autoLog(p, from ? 'Made a lead from your website form' : 'Made a lead from an email', from ? 'Your form is connected to Elevate' : 'You forwarded it to Elevate'); } log(p, 'email', from ? 'Website form answers added' : 'Inquiry email added'); return { id: p.id, was: !!old };
 }
 
 /* ===== public/js/sun.js ===== */
@@ -1867,7 +2043,7 @@ function baseState() {
 function otherSetup(s) {
   const o = '\n\n{{studio.owner}}';
   s.settings.stages = [{ id: 'inquiry', name: 'Applied', kind: 'lead' }, { id: 'responded', name: 'Contacted', kind: 'lead' }, { id: 'consult', name: 'Call booked', kind: 'lead' }, { id: 'noshow', name: 'No-show or canceled', kind: 'lead', side: true }, { id: 'showed', name: 'Showed up', kind: 'lead' }, { id: 'proposal', name: 'Offer sent', kind: 'lead' }, { id: 'signed', name: 'Agreement signed', kind: 'lead' }, { id: 'booked', name: 'Closed', kind: 'booked' }, { id: 'editing', name: 'In progress', kind: 'booked' }, { id: 'delivered', name: 'Completed', kind: 'done' }];
-  s.settings.sources = ['Instagram', 'Meta ads', 'YouTube', 'Google', 'Referral', 'Email list', 'Website form', 'Booking page', 'Other'];
+  s.settings.sources = ['Instagram', 'Meta ads', 'YouTube', 'Google', 'Vendor referral', 'Referral', 'Email list', 'Website form', 'Booking page', 'Other'];
   s.settings.expenseCats = ['Advertising', 'Software', 'Contractors', 'Team', 'Travel', 'Education', 'Equipment', 'Insurance', 'Other'];
   s.settings.deliverables = [{ name: 'Kickoff call', days: 3, svc: 'any' }, { name: 'First check-in', days: 14, svc: 'any' }, { name: 'Ask for a review', days: 45, svc: 'any' }];
   s.settings.sessionTypes = [{ id: 'st1', slug: 'intro-call', kind: 'one', name: 'Intro call', duration: 30, buffer: 15, location: 'Video call', desc: 'A short call about where you are, where you want to be, and whether we can help.' }, { id: 'st2', slug: 'kickoff-call', kind: 'one', name: 'Kickoff call', duration: 45, buffer: 15, location: 'Video call', desc: 'We set the plan and the first steps together.' }];
@@ -2046,10 +2222,10 @@ function payerSlice(x, cfg) {
 const publicType = t => ({ id: t.id, slug: t.slug || '', kind: t.kind || 'one', name: t.name, duration: t.duration, buffer: t.buffer, step: t.step, location: t.location, desc: t.desc, capacity: t.capacity, price: t.price, dates: t.dates || [], questions: t.questions || [], redirect: t.redirect || '', secret: !!t.secret, hosts: hostsOf(t) });
 function publicSettings(cfg, types) {
   const s = S.settings;
-  return { meta: { setup: true, sample: false }, studio: { name: s.studio.name, owner: s.studio.owner, email: s.studio.email, phone: s.studio.phone, website: s.studio.website, tz: s.studio.tz || '', look: s.studio.look || '', credit: s.studio.credit !== false, brand: (s.custom || {}).brand || null, portal: (s.custom || {}).portal || null },
-    currency: s.currency, taxRate: 0, stages: s.stages, sources: [], expenseCats: [], deliverables: [], team: [], sessionTypes: (types || typesListed()).map(publicType), availability: Object.assign({}, s.availability, { link: '', zoomOn: false, own: (s.availability.own || []).filter(e => e.busy !== false).map(e => ({ start: e.start, end: e.end, allDay: !!e.allDay })) }), hosts: (s.hosts || []).map(h => ({ id: h.id, name: '', own: !!h.own, days: h.days || {}, external: (h.external || []).map(e => ({ start: e.start, end: e.end })) })),   // a host's hours and busy times only: no name, email or links
+  return { meta: { setup: true, sample: false }, studio: { name: s.studio.name, owner: s.studio.owner, email: s.studio.email, phone: s.studio.phone, website: s.studio.website, tz: s.studio.tz || '', look: clientLook(), credit: s.studio.credit !== false, brand: (s.custom || {}).brand || null, portal: (s.custom || {}).portal || null },
+    currency: s.currency, taxRate: 0, stages: s.stages, sources: [], expenseCats: [], deliverables: [], team: [], sessionTypes: (types || typesListed()).map(publicType), availability: Object.assign({}, s.availability, { link: '', zoomOn: false, meetOn: false, gcalOn: false, gcalNote: '', own: (s.availability.own || []).filter(e => e.busy !== false).map(e => ({ start: e.start, end: e.end, allDay: !!e.allDay })) }), hosts: (s.hosts || []).map(h => ({ id: h.id, name: '', own: !!h.own, days: h.days || {}, external: (h.external || []).concat(h.gcalBusy || []).map(e => ({ start: e.start, end: e.end })) })),   // a host's hours and busy times only: no name, email or links
    
-    email: { mode: 'log' }, reminders: { on: false, before: 0, after: 0 }, payments: { link: s.payments.link || '', later: !!cfg.stripe && !!s.payments.later, tips: !!cfg.stripe && !!s.payments.tips, stripe: !!cfg.stripe, paypal: !!cfg.paypal, square: !!cfg.square, test: !cfg.stripe && !cfg.paypal && !cfg.square && !!cfg.test } };
+    email: { mode: 'log' }, reminders: { on: false, before: 0, after: 0 }, payments: { link: s.payments.link || '', wise: s.payments.wise || '', bank: s.payments.bank || '', later: !!cfg.stripe && !!s.payments.later, tips: !!cfg.stripe && !!s.payments.tips, stripe: !!cfg.stripe, paypal: !!cfg.paypal, square: !!cfg.square, test: !cfg.stripe && !cfg.paypal && !cfg.square && !!cfg.test } };
 }
 function busyAppts(ownProjectId) {
   // The event type stays on a hidden booking so a group time can show how many spots are left. No names or details leave.
@@ -2064,7 +2240,7 @@ function portalSlice(token, cfg) {
   const proposals = S.proposals.filter(x => x.projectId === pid && x.status !== 'draft');
   const pk = new Set(proposals.flatMap(x => x.packageIds).concat(p.packageId || [])), ad = new Set(proposals.flatMap(x => x.addonIds));
   const sends = S.formSends.filter(x => x.projectId === pid), fids = new Set(sends.map(x => x.formId));
-  out.settings = publicSettings(cfg);
+  out.settings = publicSettings(cfg); out.settings.studio.portal = portalCfg(p);
   out.contacts = [{ id: c.id, name: c.name, partnerName: c.partnerName, email: c.email, phone: c.phone, tags: [], notes: '' }];
   out.projects = [{ id: pid, contactId: c.id, name: p.name, type: p.type, stage: p.stage, status: p.status, eventDate: p.eventDate, venue: p.venue, city: p.city, services: p.services, packageId: p.packageId, bookedAt: p.bookedAt, created: p.created,
     team: [], shots: [], vendors: [], activity: [], notes: '', source: '', budget: '', portalToken: p.portalToken, autopay: p.autopay ? { on: !!p.autopay.on, card: p.autopay.card || '' } : null,
@@ -2149,7 +2325,9 @@ function cleanAnswers(form, raw) {
 }
 function missingRequired(form, a) { const path = formPath(form, a); return (path.ended ? [] : path.fields).filter(fl => fl.required && !FORM_LAYOUT.includes(fl.type) && fl.type !== 'hidden' && !a[fl.id]).map(fl => fl.label); }
 /* Galleries. The gallery page gets the studio's name and colors and nothing else. */
-function galleryFace() { return { currency: S.settings.currency || 'USD', name: S.settings.studio.name, look: S.settings.studio.look || '', brand: (S.settings.custom || {}).brand || null, store: storeFace() }; }
+// One gallery's design (made in the gallery builder) and the words it may fill in. Used on the server only; the page gets the finished parts.
+function galleryPage(a) { const x = (S.settings.galDesigns || []).find(y => y.id === a.design); if (!x) return null; const p = proj(a.projectId), c = p ? contactOf(p) : {}; return { site: x.live || x.site, fonts: myFonts(), words: { first: first(c.name), second: first(c.partnerName), last: c.partnerName ? '' : String(c.name || '').trim().split(/\s+/).slice(1).join(' '), date: p && p.eventDate ? fmtLong(p.eventDate) : '', studio: S.settings.studio.name } }; }
+function galleryFace() { return { currency: S.settings.currency || 'USD', name: S.settings.studio.name, look: clientLook(), brand: (S.settings.custom || {}).brand || null, store: storeFace() }; }
 // "Your gallery is ready", sent through the same queue as every other client email. Also listed under the project's deliverables, so it shows in the client portal.
 function galleryEmail(d) {
   const p = proj(d.projectId); if (!p) return 'That project was not found.'; const c = contactOf(p); if (!c || !c.email) return 'This client has no email address yet.';
@@ -2183,7 +2361,7 @@ function agreementSend(d) {
 const agByToken = tok => (S.agreements || []).find(x => x.token && x.token === tok && x.status !== 'draft');
 function agreementSlice(tok) {
   const a = agByToken(tok); if (!a) return null; const st = S.settings.studio;
-  return { studio: st.name, look: st.look || '', title: str(a.title, 200), name: str(a.name, 120), body: String(a.bodyFinal || ''), sig: a.sig ? { name: a.sig.name, mode: a.sig.mode, strokes: a.sig.strokes || null, ts: a.sig.ts } : null, studioSig: a.studioSig ? { name: a.studioSig.name, ts: a.studioSig.ts } : null };
+  return { studio: st.name, look: clientLook(), title: str(a.title, 200), name: str(a.name, 120), body: String(a.bodyFinal || ''), sig: a.sig ? { name: a.sig.name, mode: a.sig.mode, strokes: a.sig.strokes || null, ts: a.sig.ts } : null, studioSig: a.studioSig ? { name: a.studioSig.name, ts: a.studioSig.ts } : null };
 }
 function agreementSign(d) {
   const a = agByToken(d.t); if (!a) return { error: 'This link is not valid.' }; if (a.sig) return { error: 'This agreement is already signed.' };
@@ -2281,9 +2459,11 @@ function pubTags() {
   // A workflow that already tells Meta about each lead from the server: the pixel then leaves that one out, so a lead is never counted twice.
   return { ga, meta, metaLead: !S.workflows.some(w => w.active && w.steps.some(s => s.type === 'meta' && s.metaCustom == null && (s.metaEvent || 'Lead') === 'Lead')) };
 }
+// How a form looks to the public: the studio's brand when forms follow it, then the form's own choices.
+const formStyleNow = f => { const st = brandForm(); Object.keys(f.style || {}).forEach(k => { if (f.style[k] !== '' && f.style[k] != null) st[k] = f.style[k]; }); return st; };
 function publicFormView(token) {
-  const f = formByToken(token); if (!f) return null;
-  return { lookup: (f.spam || {}).check === false ? '' : ((f.fields.find(fl => fl.map === 'contact.phone') || {}).id || ''), studio: S.settings.studio.name, tags: pubTags(), look: S.settings.studio.look || '', form: { id: f.id, kind: f.kind, name: f.name, intro: f.intro || '', thanks: f.thanks || '', thanksBody: f.thanksBody || '', redirect: /^https?:\/\//i.test(f.redirect || '') ? f.redirect : '', early: !!f.early, flow: f.flow === 'steps' ? 'steps' : '', booking: formBooking(f), style: f.style || {}, fonts: myFonts().filter(m => Object.keys(f.style || {}).some(k => /font$/i.test(k) && f.style[k] === m.name)), css: str(f.css, 20000), code: str(f.code, 20000),
+  const f = formByToken(token); if (!f) return null; const fst = formStyleNow(f);
+  return { lookup: (f.spam || {}).check === false ? '' : ((f.fields.find(fl => fl.map === 'contact.phone') || {}).id || ''), studio: S.settings.studio.name, tags: pubTags(), look: clientLook(), form: { id: f.id, kind: f.kind, name: f.name, intro: f.intro || '', thanks: f.thanks || '', thanksBody: f.thanksBody || '', redirect: /^https?:\/\//i.test(f.redirect || '') ? f.redirect : '', early: !!f.early, flow: f.flow === 'steps' ? 'steps' : '', booking: formBooking(f), style: fst, fonts: myFonts().filter(m => Object.keys(fst).some(k => /font$/i.test(k) && fst[k] === m.name)), css: str(f.css, 20000), code: str(f.code, 20000),
     fields: f.fields.map(fl => ({ id: fl.id, type: fl.type, label: fl.label, required: !!fl.required, options: fl.options || [], help: fl.help || '', placeholder: fl.placeholder || '', width: fl.width || '', text: fl.text || '', src: fl.src || '', param: fl.param || '', value: fl.value || '', logic: (fl.logic || []).slice(0, 20).map(r => ({ is: str(r.is, 200), then: str(r.then, 6), url: r.then === 'endurl' && /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) })), endTitle: str(f.endTitle, 200), endBody: str(f.endBody, 2000),
     // Rules that end the form go to the page so it can stop before anything is sent. Rules that only choose where to go afterwards stay here.
     rules: (f.rules || []).filter(r => r && (r.then === 'end' || r.then === 'page')).slice(0, 20).map(r => ({ then: r.then, to: r.then === 'page' ? Number(r.to) || 0 : 0, any: !!r.any, when: (r.when || []).slice(0, 8).map(c => ({ f: str(c.f, 60), op: str(c.op, 10), v: str(c.v, 200) })), msg: str(r.msg, 600), url: /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) } };
@@ -2293,7 +2473,7 @@ function publicFormView(token) {
 function portalOp(token, op, meta, cfg) {
   let p = projectByToken(token), payer = null;
   // A payer's link may open and sign their own agreement and pay an invoice. Everything else on a project is the couple's.
-  if (!p) { const x = payerByToken(token); if (!x) return 'This link is no longer active.'; p = x.p; payer = x.py; if (!['viewed', 'sign', 'payTest'].includes(op.op) || (op.op === 'viewed' && op.kind === 'proposal')) return 'That is not available on this link.'; }
+  if (!p) { const x = payerByToken(token); if (!x) return 'This link is no longer active.'; p = x.p; payer = x.py; if (!['viewed', 'sign', 'payTest', 'saidPaid'].includes(op.op) || (op.op === 'viewed' && op.kind === 'proposal')) return 'That is not available on this link.'; }
   const mine = (list, id) => list.find(x => x.id === id && x.projectId === p.id && (list !== S.contracts || (payer ? x.payerId === payer.id : !x.payerId)));
   if (op.op === 'viewed') {
     const now = nowISO();
@@ -2328,6 +2508,11 @@ function portalOp(token, op, meta, cfg) {
     const part = inv.schedule.find(x => x.id === op.partId); if (!part) return 'That payment is not on this invoice.';
     payPart(inv, part.id, { method: 'Card (test mode)', paidBy: payer ? payer.name : '' }); return '';
   }
+  // "I have sent it" (Wise or a bank transfer). It never marks anything paid: it tells the studio to look, and the studio records the payment.
+  if (op.op === 'saidPaid') {
+    const inv = mine(S.invoices, op.invoiceId); if (!inv || inv.status === 'draft') return 'This invoice is not available.'; if (!S.settings.payments.wise && !S.settings.payments.bank) return 'That is not available here.';
+    if (!inv.schedule.some(x => x.id === op.partId)) return 'That payment is not on this invoice.'; saidPaid(inv, op.partId, payer ? payer.name : ''); return '';
+  }
   if (op.op === 'form') {
     const fs = mine(S.formSends, op.id); if (!fs) return 'This questionnaire is not available.'; if (fs.status !== 'sent') return '';
     const f = S.forms.find(x => x.id === fs.formId); if (!f) return 'This questionnaire is not available.';
@@ -2347,7 +2532,7 @@ function bookPlan(d) {
   const type = typesOpen().find(t => t.id === d.typeId); if (!type) return { error: 'That is not open for booking right now.' };
   const date = str(d.date, 10), slot = Number(d.slot); if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !slotsFor(type, date).includes(slot)) return { error: 'That time was just taken. Please pick another.' };
   const kind = type.kind || 'one', host = kind === 'one' ? pickHost(type, date, slot) : HOST_ME, start = new Date(`${date}T${hmStr(slot)}`);
-  return { host, zoom: !!type.zoom && kind === 'one', zoomOn: hostZoomOn(host), topic: `${type.name}: ${str(d.name, 120)}`, start: start.toISOString().slice(0, 19) + 'Z', duration: Number(type.duration) || 30 };
+  return { host, zoom: !!(type.zoom || type.meet) && kind === 'one', meet: !!type.meet, zoomOn: type.meet ? hostMeetOn(host) : hostZoomOn(host), topic: `${type.name}: ${str(d.name, 120)}`, start: start.toISOString().slice(0, 19) + 'Z', duration: Number(type.duration) || 30 };
 }
 function bookOp(d) {
   const type = typesOpen().find(t => t.id === d.typeId); if (!type) return 'That is not open for booking right now.';
@@ -2357,29 +2542,48 @@ function bookOp(d) {
   const name = str(d.name, 120), email = str(d.email, 200); if (!d.projectId && (name.length < 2 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) return 'Enter your name and a valid email.';
   const answers = Array.isArray(d.answers) ? d.answers.slice(0, 8).map(x => str(x, 1000)) : [], tracking = {};
   if (d.tracking && typeof d.tracking === 'object') Object.keys(d.tracking).slice(0, 30).forEach(k => { if (TRACK_KEYS.test(k) && d.tracking[k]) tracking[k] = str(d.tracking[k], 300); });
-  const zoom = d.zoom && /^https:\/\/[\w.-]*zoom\.(us|com)\//i.test(d.zoom.url || '') ? { url: str(d.zoom.url, 600), id: str(d.zoom.id, 40) } : null;
+  const zoom = d.zoom && (d.zoom.meet ? MEET_URL : /^https:\/\/[\w.-]*zoom\.(us|com)\//i).test(d.zoom.url || '') ? { url: str(d.zoom.url, 600), id: str(d.zoom.id, 40), meet: !!d.zoom.meet } : null;
   bookAppt(type, date, slot, { name, email, notes: str(d.notes, 2000), projectId: d.projectId || '', answers, tracking, hostId }, { zoom, zoomNote: zoom ? '' : str(d.zoomNote, 160) }); return '';
 }
 /* Zoom meetings that no longer match their booking: the booking was cancelled (delete the meeting) or moved (change its time). */
+const MEET_URL = /^https:\/\/meet\.google\.com\/[a-z0-9-]+$/i, hostMeetOn = id => (id === HOST_ME ? !!S.settings.availability.meetOn : !!(hostById(id) || {}).meetOn);
 const hostZoomOn = id => (id === HOST_ME ? !!S.settings.availability.zoomOn : !!(hostById(id) || {}).zoomOn);
 // What the server learned from Composio about each host's Zoom sign-in. null means it could not ask: leave that one as it was.
-function setHostZoom(on) { const av = S.settings.availability; Object.keys(on || {}).forEach(id => { if (on[id] == null) return; if (id === HOST_ME) { if (!!av.zoomOn !== !!on[id]) av.zoomOn = !!on[id]; } else { const h = (S.settings.hosts || []).find(x => x.id === id); if (h && !!h.zoomOn !== !!on[id]) h.zoomOn = !!on[id]; } }); return true; }
+function setHostZoom(on, meet, gcal) { const av = S.settings.availability; Object.keys(gcal || {}).forEach(id => { const o = id === HOST_ME ? av : (S.settings.hosts || []).find(x => x.id === id); if (o && gcal[id] != null && !!o.gcalOn !== !!gcal[id]) { o.gcalOn = !!gcal[id]; delete o.gcalNote; if (!o.gcalOn) delete o.gcalBusy; } }); Object.keys(meet || {}).forEach(id => { const o = id === HOST_ME ? av : (S.settings.hosts || []).find(x => x.id === id); if (o && meet[id] != null && !!o.meetOn !== !!meet[id]) o.meetOn = !!meet[id]; }); Object.keys(on || {}).forEach(id => { if (on[id] == null) return; if (id === HOST_ME) { if (!!av.zoomOn !== !!on[id]) av.zoomOn = !!on[id]; } else { const h = (S.settings.hosts || []).find(x => x.id === id); if (h && !!h.zoomOn !== !!on[id]) h.zoomOn = !!on[id]; } }); return true; }
 function zoomTodo() {
   const utc = x => new Date(x).toISOString().slice(0, 19) + 'Z', mins = a => Math.max(5, Math.round((new Date(a.end) - new Date(a.start)) / 6e4)), out = [];
   S.appts.forEach(a => {
     if (out.length >= 5) return;
     if (a.zoomId) { if ((a.status === 'cancelled' && !a.zoomGone) || (a.status === 'confirmed' && a.zoomAt !== a.start)) out.push({ id: a.id, zoomId: a.zoomId, host: apptHost(a), gone: a.status === 'cancelled', topic: `${a.title}: ${a.name}`, start: utc(a.start), duration: mins(a) }); return; }
     // Booked from the client portal or inside the CRM, where no meeting was made at the time: make one now.
-    const t = a.status === 'confirmed' && !a.ext && !a.zoomNote && a.end.slice(0, 10) >= today() && S.settings.sessionTypes.find(x => x.id === a.typeId);
-    if (t && t.zoom && (t.kind || 'one') === 'one') out.push({ id: a.id, make: true, host: apptHost(a), on: hostZoomOn(apptHost(a)), topic: `${a.title}: ${a.name}`, start: utc(a.start), duration: mins(a) });
+    const t = a.status === 'confirmed' && !a.ext && !a.zoomNote && !a.meet && a.end.slice(0, 10) >= today() && S.settings.sessionTypes.find(x => x.id === a.typeId);
+    if (t && (t.zoom || t.meet) && (t.kind || 'one') === 'one') out.push({ id: a.id, make: true, meet: !!t.meet, host: apptHost(a), on: t.meet ? hostMeetOn(apptHost(a)) : hostZoomOn(apptHost(a)), topic: `${a.title}: ${a.name}`, start: utc(a.start), duration: mins(a) });
   });
   return out;
 }
 function zoomDone(list) {
   (list || []).forEach(x => { const a = S.appts.find(y => y.id === x.id); if (!a) return;
     if (x.note) { a.zoomNote = str(x.note, 160); return; }
-    if (x.made) { if (!/^https:\/\/[\w.-]*zoom\.(us|com)\//i.test(x.url || '')) return; a.location = str(x.url, 600); a.zoomId = str(x.zoomId, 40); a.zoomAt = a.start; const p = a.projectId && proj(a.projectId); if (p) apptEmail(p, a, 'appt'); return; }   // the client gets the confirmation again, now with the link
+    if (x.made) { if (!(x.meet ? MEET_URL : /^https:\/\/[\w.-]*zoom\.(us|com)\//i).test(x.url || '')) return; a.location = str(x.url, 600); if (x.meet) a.meet = true; else { a.zoomId = str(x.zoomId, 40); a.zoomAt = a.start; } const p = a.projectId && proj(a.projectId); if (p) apptEmail(p, a, 'appt'); return; }   // the client gets the confirmation again, now with the link
     if (x.gone) a.zoomGone = true; else a.zoomAt = a.start; });
+  return true;
+}
+/* Google Calendar, both ways (see gcalSync in src/worker.js). Bookings go in as events in that host's calendar and follow a move or a
+   cancellation; busy times come back and close those times on the booking page. Only when: never what an event is called or who is in it. */
+const gcalOn = id => !!((id === HOST_ME ? S.settings.availability : hostById(id)) || {}).gcalOn;
+const gcalStamp = a => a.start + '|' + a.end + '|' + (a.location || '');
+function gcalTodo() {
+  const now = remindLimit(0), out = [];
+  S.appts.forEach(a => { if (out.length >= 6 || a.ext || a.end < now || a.gcalSkip === gcalStamp(a)) return; const h = apptHost(a); if (!gcalOn(h)) return;
+    if (a.status === 'cancelled') { if (a.gcal) out.push({ id: a.id, host: h, gone: a.gcal }); return; } if (a.status !== 'confirmed' || (a.gcal && a.gcalAt === gcalStamp(a))) return;
+    const mins = Math.max(5, Math.round((new Date(a.end) - new Date(a.start)) / 6e4));
+    out.push({ id: a.id, host: h, gone: a.gcal || '', stamp: gcalStamp(a), start: a.start.slice(0, 16) + ':00', h: Math.floor(mins / 60), m: mins % 60, title: str(`${a.title}${a.name ? ': ' + a.name : ''}`, 200), where: str(a.location, 600) }); });
+  return { list: out, hosts: [HOST_ME].concat(hostIds()).filter(gcalOn)  };
+}
+function gcalDone(d) {
+  (d.done || []).forEach(x => { const a = S.appts.find(y => y.id === x.id); if (!a) return; if (x.skip) { a.gcalSkip = str(x.skip, 700); return; } if (x.gone) { delete a.gcal; delete a.gcalAt; } if (x.made) { a.gcal = str(x.made, 200); a.gcalAt = str(x.stamp, 700); } });
+  (d.busy || []).forEach(b => { const o = b.host === HOST_ME ? S.settings.availability : hostById(b.host); if (!o) return; if (b.note) { if (o.gcalNote !== b.note) o.gcalNote = str(b.note, 160); return; } delete o.gcalNote;
+    const mine = new Set(S.appts.map(a => a.gcal).filter(Boolean)), l = (b.list || []).filter(e => !mine.has(e.id)).map(e => ({ start: e.day ? e.start + 'T00:00' : isoLocal(e.start), end: e.day ? e.end + 'T00:00' : isoLocal(e.end), allDay: !!e.day })).filter(e => e.start && e.end).slice(0, 800); if (JSON.stringify(o.gcalBusy || []) !== JSON.stringify(l)) o.gcalBusy = l; });
   return true;
 }
 /* Busy times read from one host's own calendar. */
@@ -2442,7 +2646,7 @@ function apiLead(d) {
   const name = str(d.name, 120); if (name.length < 2) return { error: 'name is required' };
   const svc = str(d.services, 40).toLowerCase(), services = /both|\+/.test(svc) ? 'both' : /video|film/.test(svc) ? 'video' : 'photo';
   const date = /^\d{4}-\d{2}-\d{2}$/.test(str(d.wedding_date, 10)) ? str(d.wedding_date, 10) : '';
-  const p = createLead({ name, partnerName: str(d.partner_name, 120), email: str(d.email, 200), phone: str(d.phone, 40), eventDate: date, venue: str(d.venue, 200), services, source: str(d.source, 60) || 'Other', budget: str(d.budget, 60), notes: str(d.notes, 4000) }, { via: str(d.source, 60) || 'API' });
+  const p = createLead({ name, partnerName: str(d.partner_name, 120), email: str(d.email, 200), phone: str(d.phone, 40), eventDate: date, venue: str(d.venue, 200), services, source: str(d.source, 60) || 'Other', referrer: str(d.referrer || d.referred_by, 80), budget: str(d.budget, 60), notes: str(d.notes, 4000) }, { via: str(d.source, 60) || 'API' });
   return { id: p.id, name: p.name, portal_url: PORTAL_BASE + '/p/' + p.portalToken };
 }
 
@@ -2502,7 +2706,7 @@ function autopayResult(d, outcome, why) {
 function crewSlice(email) {
   const m = S.settings.team.find(t => t.email && t.email.toLowerCase() === String(email).toLowerCase()), td = addDays(today(), -2);
   const list = m ? S.projects.filter(p => p.status === 'active' && p.bookedAt && p.eventDate && p.eventDate >= td && (p.team || []).includes(m.id)).sort((a, b) => a.eventDate.localeCompare(b.eventDate)) : [];
-  return { studio: S.settings.studio.name, look: S.settings.studio.look || '', member: m ? m.name : '', role: m ? m.role : '', projects: list.map(p => { const c = contactOf(p); return { id: p.id, couple: coupleName(c), phone: c.phone || '', eventDate: p.eventDate, venue: p.venue, city: p.city, services: p.services, timeline: (p.timeline || []).slice().sort((a, b) => a.time.localeCompare(b.time)), shots: p.shots || [], vendors: p.vendors || [], crew: S.settings.team.filter(t => (p.team || []).includes(t.id)).map(t => `${t.name} (${t.role})`) }; }) };
+  return { studio: S.settings.studio.name, look: clientLook(), member: m ? m.name : '', role: m ? m.role : '', projects: list.map(p => { const c = contactOf(p); return { id: p.id, couple: coupleName(c), phone: c.phone || '', eventDate: p.eventDate, venue: p.venue, city: p.city, services: p.services, timeline: (p.timeline || []).slice().sort((a, b) => a.time.localeCompare(b.time)), shots: p.shots || [], vendors: p.vendors || [], crew: S.settings.team.filter(t => (p.team || []).includes(t.id)).map(t => `${t.name} (${t.role})`) }; }) };
 }
 
 /* Calendar feed other calendars can subscribe to: weddings, calls and sessions, and delivery deadlines. */
@@ -2543,7 +2747,7 @@ function contactEmails() { return S.contacts.map(c => String(c.email || '').toLo
 function inboundEmail(list) {
   let n = 0;
   (Array.isArray(list) ? list : []).slice(0, 20).forEach(m => {
-    const from = String(m.from || '').toLowerCase(), c = S.contacts.find(x => String(x.email || '').toLowerCase() === from), mid = str(m.mid, 300);
+    const from = String(m.from || '').toLowerCase(), c = contactByEmail(from), mid = str(m.mid, 300);
     if (!c || !from || (mid && S.messages.some(x => x.mid === mid))) return;
     const mine = S.projects.filter(x => x.contactId === c.id), p = mine.filter(x => x.status === 'active').sort((a, b) => String(b.stageAt || '').localeCompare(String(a.stageAt || '')))[0] || mine[0];
     if (!p) return;
@@ -2554,7 +2758,13 @@ function inboundEmail(list) {
   return n;
 }
 // Inquiries the owner forwarded to their +lead address.
-function inboundLeads(list) { (Array.isArray(list) ? list : []).slice(0, 20).forEach(m => { if (m.mid && S.messages.some(x => x.mid === str(m.mid, 300))) return; const r = leadFromEmail({ subject: str(m.subject, 300), text: str(m.text, 12000), mid: str(m.mid, 300) }); if (r.error) addTask({ title: 'A forwarded email could not be read as a lead: ' + (str(m.subject, 100) || 'no subject'), due: today(), auto: true, notes: r.error }); }); }
+// Answers from the owner's own website form. The same person writing twice lands on the lead they already have.
+function formIn(d) {
+  const text = str(formLines(d.j), 12000), m = S.settings.meta, r = text ? leadFromEmail({ subject: 'Website form', text, mid: d.mid ? 'form:' + str(d.mid, 200) : '' }, 'your website form', 'Website') : { error: 'No answers were found in it.' };
+  m.formIn = { at: nowISO(), n: ((m.formIn || {}).n || 0) + (r.error ? 0 : 1), err: r.error || '' }; return r;
+}
+const formSenders = () => (S.settings.leadFrom || []).map(x => String(x).toLowerCase()).filter(Boolean);
+function inboundLeads(list) { (Array.isArray(list) ? list : []).slice(0, 20).forEach(m => { if (m.mid && S.messages.some(x => x.mid === str(m.mid, 300))) return; const r = leadFromEmail({ subject: str(m.subject, 300), text: str(m.text, 12000), mid: str(m.mid, 300) }, m.form ? 'your website form' : '', m.form ? 'Website' : ''); if (m.form && !r.error) S.settings.meta.formMailAt = nowISO(); if (r.error) addTask({ title: 'A forwarded email could not be read as a lead: ' + (str(m.subject, 100) || 'no subject'), due: today(), auto: true, notes: r.error }); }); }
 /* First replies waiting to be rewritten in the owner's own voice, with what an AI needs to do it. */
 function replyFacts(m) { const p = proj(m.projectId), c = contactOf(p); return { client: c.name, event: [p.type, p.eventDate ? fmtLong(p.eventDate) : 'no date given', p.venue].filter(Boolean).join(', '), what_they_said: leadSaid(p).map(x => x[0] + ': ' + x[1].slice(0, 600)).slice(0, 14), draft_subject: m.subject, draft: m.body }; }
 function replyAsks(n) { return S.messages.filter(m => m.aiAsk && m.status === 'queued' && proj(m.projectId)).slice(0, n || 2).map(m => { const f = replyFacts(m), ex = styleSamples(6);
@@ -2582,6 +2792,7 @@ function ownerAlerts() {
     else if (e.type === 'appointment.rescheduled' && d.by === 'client' && a.booked !== false) out.push({ to, subject: `Booking moved: ${who}`, body: `${who} moved their ${d.session || 'booking'} to ${d.start ? fmtLong(d.start.slice(0, 10)) + ' at ' + hm12(hm(d.start.slice(11))) : 'a new time'}.${link}` });
     else if (e.type === 'contract.signed' && a.signed !== false) out.push({ to, subject: `Contract signed: ${who}`, body: `${who} signed their contract.${link}` });
     else if (e.type === 'payment.received' && a.paid !== false) out.push({ to, subject: `Payment received: ${who}`, body: `${who} paid${d.amount ? ' ' + money(d.amount) : ''}${d.payment ? ' (' + d.payment + ')' : ''}.${link}` });
+    else if (e.type === 'payment.said' && a.paid !== false) out.push({ to, subject: `Payment on its way: ${who}`, body: `${who} says they sent ${money(d.amount)} for ${d.payment}. Check your account, then record the payment on the invoice.${link}` });
     else if (e.type === 'tip.received' && a.paid !== false) out.push({ to, subject: `Tip received: ${who}`, body: `${who} left you a tip of ${money(d.amount)}.${link}` });
     else if (e.type === 'message.received' && a.message !== false) out.push({ to, subject: `New message: ${who}`, body: `${who} wrote to you.${link}` });
     for (let i = n0; i < out.length; i++) out[i].url = '/app#project-' + p.id;
@@ -2686,7 +2897,7 @@ function campaignAgain(a) { const L = S.settings.list; L.n = Math.max(0, (L.n ||
 function campaignMark(a) { const c = (S.campaigns || []).find(x => x.id === a.cid); if (!c) return; const k = a.ok ? 'sent' : 'failed'; c[k] = (c[k] || 0) + 1; if (a.step && a.ok) c.stats = Object.assign({}, c.stats, { [a.step]: ((c.stats || {})[a.step] || 0) + 1 }); }
 /* ---------- the vendor page: one project, for a planner or another vendor. No prices, payments, contracts or client contact details. ---------- */
 // The studio's theme, for the small public pages that draw themselves (day-of page, list sign-up).
-function lookInfo() { const id = lookFix(S.settings.studio.look || ''), l = lookOf(id); return { theme: id === 'prism-light' ? id : l.id === 'prism' ? '' : l.id, dark: l.id !== 'prism' && lookDark(id), fonts: l.fonts }; }
+function lookInfo() { const id = lookFix(clientLook()), l = lookOf(id); return { theme: id === 'prism-light' ? id : l.id === 'prism' ? '' : l.id, dark: l.id !== 'prism' && lookDark(id), fonts: l.fonts }; }
 const vendorProject = tok => S.projects.find(x => x.vendorOn && x.vendorToken && x.vendorToken === tok);
 /* Where the day happens, for sunset and the forecast: the middle of the venue's ZIP code area, never a street address. */
 const placeOf = p => { const x = p && p.place; return x && isFinite(Number(x.lat)) && isFinite(Number(x.lon)) && Math.abs(Number(x.lat)) <= 90 && Math.abs(Number(x.lon)) <= 180 ? { lat: Number(x.lat), lon: Number(x.lon), tz: str(x.tz, 60) || (S.settings.studio && S.settings.studio.tz) || '' } : null; };
@@ -2832,7 +3043,7 @@ const MCP_TOOLS = [
   { name: 'list_templates', description: 'The studio\'s email templates, contract templates, proposal templates and packages, by name. Call this before making a new template so you do not make a second copy.', inputSchema: { type: 'object', properties: {} } },
   { name: 'create_contract_template', description: 'Save a new contract template. Write the full agreement as plain text, one clause per paragraph, with a short heading line before each clause. Smart fields such as {{client.names}}, {{event.date}}, {{event.venue}}, {{project.total}} and {{studio.name}} are filled in for each client. This does not send or sign anything. Tell the owner to read it under Tools, Templates, and to have their own lawyer check it.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, body: { type: 'string', description: 'The full text of the agreement.' } }, required: ['name', 'body'] } },
   { name: 'create_proposal_template', description: 'Save a new designed proposal template the owner can pick when starting a proposal. Give the blocks in order. Block types: hero (title, sub), heading (text), text (text), image (src, caption), gallery (srcs), split (title, text, src), video (url: YouTube, Vimeo or MP4 link), quote (text, who), faq (items: [{q, a}]), steps (title, items), columns (title, items, up to 6), addons (title, note), button (label, url), divider, packages (title, note). Include exactly one packages block: it is where the client picks and books. Images must be https links the owner gave you; leave src empty otherwise and tell the owner to add photos. Smart fields work in text. Tell the owner to open it under Tools, Templates, Proposals to check it.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, look: { type: 'string', enum: ['studio', 'paper', 'white', 'dark'], description: 'studio follows the CRM\'s own colors.' }, width: { type: 'string', enum: ['narrow', 'medium', 'wide'] }, blocks: { type: 'array', items: { type: 'object' } } }, required: ['name', 'blocks'] } },
-  { name: 'create_workflow', description: 'Build a workflow. A quote step drafts a proposal: packages is a list of package names (leave it out to offer the ones that fit) and body is the note at the top; it waits for the owner. Tests can check date_open, date_taken, place (a state or country), near and far (miles from home), and said (form_id, question_id and the exact answer in value). stop_when_they_reply ends it once the person writes back. It is saved SWITCHED OFF; tell the owner to open Tools, Workflows in Elevate, check it and switch it on. Call list_workflows first for the trigger types, step types, stage ids and email template ids.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, trigger: { type: 'string', description: 'A trigger type from list_workflows' }, stage: { type: 'string', description: 'For the stage_entered trigger: the stage name or id' }, first_payment_only: { type: 'boolean', description: 'For the payment_received trigger' }, stop_when_booked: { type: 'boolean' }, run_again: { type: 'boolean', description: 'Let it run more than once for the same client (it never runs twice at the same moment)' }, steps: { type: 'array', description: 'In order. Any number of steps.', items: { type: 'object', properties: { type: { type: 'string', description: 'email, form (send a questionnaire), task, text (send a text message), claude (leave a job for Claude), stage, tag, untag, note, meta, wait, start (start another workflow), stop (end this workflow), or if (two paths)' }, email_template_id: { type: 'string', description: 'For an email step: a template id. Or leave it out and give subject and body.' }, subject: { type: 'string' }, body: { type: 'string', description: 'Email body. Fields such as {{client.firstName}}, {{event.date}} and {{portal.link}} are filled in for each client.' }, workflow: { type: 'string', description: 'For a start step: the name or id of the other workflow' }, tests: { type: 'array', description: 'For an if step: what to check. test is one of the if_tests from list_workflows; value is the stage name, tag, words or number that test needs.', items: { type: 'object', properties: { test: { type: 'string' }, value: { type: 'string' } }, required: ['test'] } }, match: { type: 'string', enum: ['all', 'any'], description: 'For an if step with several tests. Default all.' }, yes: { type: 'array', description: 'For an if step: the steps when the tests pass. Same shape as steps; an if can sit inside an if.', items: { type: 'object' } }, no: { type: 'array', description: 'For an if step: the steps when they do not.', items: { type: 'object' } }, form_id: { type: 'string', description: 'For a form step: a questionnaire id from list_workflows' }, title: { type: 'string', description: 'Task title, tag, note, text message, or the job for Claude' }, stage: { type: 'string' }, meta_event: { type: 'string', description: 'Lead, Schedule or Purchase' }, wait: { type: 'integer', description: 'How long after the previous step' }, wait_unit: { type: 'string', enum: ['minutes', 'hours', 'days'] }, timing: { type: 'string', enum: ['after_previous', 'before_wedding', 'after_wedding'], description: 'Default after_previous. For the wedding ones, wait is a number of days.' } }, required: ['type'] } } }, required: ['name', 'trigger', 'steps'] } }
+  { name: 'create_workflow', description: 'Build a workflow. A quote step drafts a proposal: packages is a list of package names (leave it out to offer the ones that fit) and body is the note at the top; it waits for the owner. Tests can check date_open, date_taken, place (a state or country), near and far (miles from home), and said (form_id, question_id and the exact answer in value). stop_when_they_reply ends it once the person writes back. It is saved SWITCHED OFF; tell the owner to open Tools, Workflows in Elevate, check it and switch it on. Call list_workflows first for the trigger types, step types, stage ids and email template ids.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, trigger: { type: 'string', description: 'A trigger type from list_workflows' }, stage: { type: 'string', description: 'For the stage_entered trigger: the stage name or id' }, first_payment_only: { type: 'boolean', description: 'For the payment_received trigger' }, form_id: { type: 'string', description: 'For the form_submitted trigger: only this form (an id from forms in list_workflows). Leave out for any form.' }, event_type: { type: 'string', description: 'For the appointment_booked, appointment_ended, appointment_cancelled and appointment_rescheduled triggers: only this kind of booking (name or id from event_types)' }, days: { type: 'integer', description: 'For the no_reply and before_date triggers' }, date_field: { type: 'string', description: 'For the before_date trigger: a date from list_workflows other than the event date, such as delivery' }, booked_only: { type: 'boolean', description: 'For the before_date trigger. Default true.' }, tag: { type: 'string', description: 'For the tag_added trigger' }, stop_when_booked: { type: 'boolean' }, run_again: { type: 'boolean', description: 'Let it run more than once for the same client (it never runs twice at the same moment)' }, steps: { type: 'array', description: 'In order. Any number of steps.', items: { type: 'object', properties: { type: { type: 'string', description: 'email, form (send a questionnaire), send (a booking link, a link, or their proposal, invoice or contract), until (hold here until they fill in a form, sign, pay, book a call or reply), task, text (send a text message), claude (leave a job for Claude), stage, tag, untag, note, meta, wait, start (start another workflow), stop (end this workflow), or if (two paths)' }, email_template_id: { type: 'string', description: 'For an email step: a template id. Or leave it out and give subject and body.' }, subject: { type: 'string' }, body: { type: 'string', description: 'Email body. Fields such as {{client.firstName}}, {{event.date}} and {{portal.link}} are filled in for each client.' }, mode: { type: 'string', enum: ['ask', 'draft'], description: 'For an email step. ask (default): waits for a yes. draft: saved as a draft for the owner to finish and send, for emails that need a personal link or note.' }, what: { type: 'string', description: 'For a send step: booking, link, proposal, invoice or contract. For an until step: form, signed, paid, call, reply or booked.' }, event_type: { type: 'string', description: 'For a send step with what booking, or an until step with what call' }, url: { type: 'string', description: 'For a send step with what link' }, max_days: { type: 'integer', description: 'For an until step: longest to wait, 0 for as long as it takes' }, if_not: { type: 'string', enum: ['go', 'stop'], description: 'For an until step with max_days: go on or end the workflow' }, date_field: { type: 'string', description: 'For timing before_date and after_date' }, workflow: { type: 'string', description: 'For a start step: the name or id of the other workflow' }, tests: { type: 'array', description: 'For an if step: what to check. test is one of the if_tests from list_workflows; value is the stage name, tag, words or number that test needs.', items: { type: 'object', properties: { test: { type: 'string' }, value: { type: 'string' } }, required: ['test'] } }, match: { type: 'string', enum: ['all', 'any'], description: 'For an if step with several tests. Default all.' }, yes: { type: 'array', description: 'For an if step: the steps when the tests pass. Same shape as steps; an if can sit inside an if.', items: { type: 'object' } }, no: { type: 'array', description: 'For an if step: the steps when they do not.', items: { type: 'object' } }, form_id: { type: 'string', description: 'For a form step: a questionnaire id from list_workflows' }, title: { type: 'string', description: 'Task title, tag, note, text message, or the job for Claude' }, stage: { type: 'string' }, meta_event: { type: 'string', description: 'Lead, Schedule or Purchase' }, wait: { type: 'integer', description: 'How long after the previous step' }, wait_unit: { type: 'string', enum: ['minutes', 'hours', 'days'] }, timing: { type: 'string', enum: ['after_previous', 'before_event', 'after_event', 'before_appointment', 'after_appointment', 'before_date', 'after_date', 'before_wedding', 'after_wedding'], description: 'Default after_previous. before_event and after_event count days from the event date. before_appointment and after_appointment count from their call or session, in minutes, hours or days. before_date and after_date count days from date_field.' } }, required: ['type'] } } }, required: ['name', 'trigger', 'steps'] } }
 ];
 const isEmailish = v => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v || ''));
 /* Claude and the studio's website. Claude changes the DRAFT only; the owner looks at it on the Website page and presses Publish.
@@ -2855,6 +3066,8 @@ MCP_TOOLS.push(
   { name: 'site_code_delete', description: 'Delete one free-code file from the draft.', inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } },
   { name: 'site_set_mode', description: 'Choose what the draft site is made of: "designed" (pages of sections) or "code" (the free-code files; needs index.html). Tell the owner: free code runs with no limits on their own domain; on the free address it runs in a locked page where cookies and saved browser data do not work. They publish from the Website page in Elevate.', inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['designed', 'code'] } }, required: ['mode'] } },
   // Full control: only on a connection the owner approved with "Full control". These reach every list in the CRM.
+  { name: 'delete_workflow', destructive: true, description: 'Delete one workflow, for example a starter one that overlaps with one the owner brought over. Clients already in it stop where they are. Name the workflow and get a clear yes from the owner first.', inputSchema: { type: 'object', properties: { workflow_id: { type: 'string', description: 'From list_workflows' } }, required: ['workflow_id'] } },
+  { name: 'delete_email_template', destructive: true, description: 'Delete one email template, for example a starter one the owner does not use. A workflow that uses it keeps the words. Templates with can_delete false in list_workflows are sent by Elevate itself (receipts, booking confirmations, reminders) and cannot be deleted. Name the template and get a clear yes from the owner first.', inputSchema: { type: 'object', properties: { template_id: { type: 'string', description: 'From list_workflows' } }, required: ['template_id'] } },
   { name: 'crm_overview', ro: true, all: true, description: 'Full control. Every list in this CRM (leads and clients are "projects" and "contacts"; also invoices, forms, packages, templates, workflows, tasks and more), how many records each holds, the fields its records use, and whether you may change it. Call this first, then crm_read one existing record of a list before you write to it, so a new record has the same shape.', inputSchema: { type: 'object', properties: {} } },
   { name: 'crm_read', ro: true, all: true, description: 'Full control. Read records from any list. Give id for one record, or where (field and value pairs that must match) and limit for several. Long lists come back newest last, up to 50 at a time.', inputSchema: { type: 'object', properties: { list: { type: 'string' }, id: { type: 'string' }, where: { type: 'object' }, limit: { type: 'number' }, skip: { type: 'number' } }, required: ['list'] } },
   { name: 'crm_write', all: true, description: 'Full control. Add a record to a list, or change one. With id, the fields in set replace those fields on that record and the rest stay as they are. Without id, a new record is made from set. Say what you are about to change before you do it. Not possible here, on purpose: marking an invoice payment as paid, signing or changing a signed contract, sending an email or text (use send_email), and sending a campaign to the email list (a campaign you write is saved as a draft).', inputSchema: { type: 'object', properties: { list: { type: 'string' }, id: { type: 'string' }, set: { type: 'object', description: 'The fields to save' } }, required: ['list', 'set'] } },
@@ -2922,6 +3135,7 @@ function crmCall(name, d, app) {
     let out = hit.slice(skip, skip + lim); while (out.length > 1 && JSON.stringify(out).length > 90000) out = out.slice(0, Math.ceil(out.length / 2)); return { total: hit.length, skip, records: out };
   }
   if (!CRM_WRITE.includes(list)) return fail('"' + list + '" can be read but not changed from here: it is a record of what was sent or what clients did.');
+  if (name === 'crm_delete' && d.list === 'emailTpls') { const t = S.emailTpls.find(x => x.id === str(d.id, 60)); if (t && mailLocked(t)) return fail('Elevate sends that email itself (receipts, invoices, reminders and the like), so it cannot be removed. Change its words instead.'); }
   if (name === 'crm_delete') {
     const id = str(d.id, 80), r = a.find(x => x.id === id); if (!r) return fail('No record with that id in ' + list + '.');
     if ((list === 'contracts' || list === 'agreements') && crmSigned(r)) return fail('A signed contract cannot be removed from here. The owner can do it in the CRM.');
@@ -2949,7 +3163,7 @@ function crmCall(name, d, app) {
 }
 
 const mcpStage = v => { const k = str(v, 60).toLowerCase(); return stagesOn().find(s => s.id.toLowerCase() === k || s.name.toLowerCase() === k) || null; };
-const mcpRow = p => { const c = contactOf(p), m = projMoney(p); return { project_id: p.id, name: p.name, couple: coupleName(c), email: c.email || '', phone: c.phone || '', stage: stage(p.stage).name, status: p.status, wedding_date: p.eventDate || '', venue: p.venue || '', source: p.source || '', value: m.total, paid: m.paid, owed: m.balance, value_is_estimate: !!m.est, created: String(p.created || '').slice(0, 10) }; };
+const mcpRow = p => { const c = contactOf(p), m = projMoney(p); return { project_id: p.id, name: p.name, couple: coupleName(c), email: c.email || '', phone: c.phone || '', stage: stage(p.stage).name, status: p.status, wedding_date: p.eventDate || '', venue: p.venue || '', source: p.source || '', referred_by: p.referrer || '', value: m.total, paid: m.paid, owed: m.balance, value_is_estimate: !!m.est, created: String(p.created || '').slice(0, 10) }; };
 function mcpCall(a) {
   const name = str(a && a.name, 60), d = (a && a.args && typeof a.args === 'object' && !Array.isArray(a.args)) ? a.args : {}, td = today(), fail = t => ({ error: t });
   if (/^crm_/.test(name)) return crmCall(name, d, a && a.app);
@@ -2958,7 +3172,7 @@ function mcpCall(a) {
     const live = S.projects.filter(p => p.status === 'active');
     return { studio: S.settings.studio.name, currency: S.settings.studio.currency || 'USD', today: td,
       stages: stagesOn().map(s => { const ps = live.filter(p => p.stage === s.id); return { stage: s.name, count: ps.length, value: ps.reduce((n, p) => n + projMoney(p).total, 0) }; }),
-      owed: live.reduce((n, p) => { const m = projMoney(p); return n + (m.est ? 0 : m.balance); }, 0), new_leads_30_days: S.projects.filter(p => String(p.created || '').slice(0, 10) >= addDays(td, -30)).length,
+      owed: live.reduce((n, p) => { const m = projMoney(p); return n + (m.est ? 0 : m.balance); }, 0), new_leads_30_days: S.projects.filter(p => leadDated(p) && String(p.created || '').slice(0, 10) >= addDays(td, -30)).length,
       open_tasks: S.tasks.filter(t => !t.done && !t.hidden).length, overdue_tasks: S.tasks.filter(t => !t.done && !t.hidden && t.due && t.due < td).length };
   }
   if (name === 'search_projects') {
@@ -2989,8 +3203,10 @@ function mcpCall(a) {
   }
   if (name === 'list_workflows') {
     return { workflows: S.workflows.map(w => ({ id: w.id, name: w.name, on: !!w.active, starts_when: TRIGGERS[w.trigger.type] || w.trigger.type, steps: w.steps.map(s => stepText(s)) })),
-      trigger_types: TRIGGERS, step_types: Object.assign({}, STEP_ALL, { app: undefined }), if_tests: Object.fromEntries(Object.entries(WF_TESTS).map(([k, v]) => [k, v[0] + (v[1] ? ' (needs a ' + (v[1] === 'text' ? 'value' : v[1]) + ')' : '')])), stages: stagesOn().map(s => ({ id: s.id, name: s.name })), email_templates: S.emailTpls.map(t => ({ id: t.id, name: t.name, subject: t.subject })), questionnaires: S.forms.filter(f => f.kind === 'questionnaire').map(f => ({ id: f.id, name: f.name })), meta_events: META_EVENTS.map(e => e[0]) };
+      trigger_types: TRIGGERS, step_types: Object.assign({}, STEP_ALL, { app: undefined }), if_tests: Object.fromEntries(Object.entries(WF_TESTS).map(([k, v]) => [k, v[0] + (v[1] ? ' (needs a ' + (v[1] === 'text' ? 'value' : v[1] === 'form' ? 'form id in value' : v[1]) + ')' : '')])), stages: stagesOn().map(s => ({ id: s.id, name: s.name })), email_templates: S.emailTpls.map(t => ({ id: t.id, name: t.name, subject: t.subject, can_delete: !mailLocked(t) })), forms: S.forms.map(f => ({ id: f.id, name: f.name, kind: f.kind })), event_types: S.settings.sessionTypes.map(t => ({ id: t.id, name: t.name })), dates: Object.fromEntries([['', 'The event date']].concat(wfDates())), wait_until: WF_UNTIL, send_what: Object.assign({}, WF_SEND, { file: undefined }), merge_fields: smartFields().map(k => '{{' + k + '}}').concat(ownFields().map(f => '{{field.' + f.id + '}} is ' + f.label)), questionnaires: S.forms.filter(f => f.kind === 'questionnaire').map(f => ({ id: f.id, name: f.name })), meta_events: META_EVENTS.map(e => e[0]) };
   }
+  if (name === 'delete_workflow') { const w = S.workflows.find(x => x.id === str(d.workflow_id, 60)); if (!w) return fail('No workflow with that id. Call list_workflows.'); crmKeep('workflows', w); S.workflows = S.workflows.filter(x => x !== w); let n = 0; S.runs.forEach(r => { if (r.wfId === w.id && r.status === 'active') { r.status = 'stopped'; n++; } }); return { deleted: w.name, clients_stopped: n }; }
+  if (name === 'delete_email_template') { const t = S.emailTpls.find(x => x.id === str(d.template_id, 60)); if (!t) return fail('No email template with that id. Call list_workflows.'); if (mailLocked(t)) return fail('"' + t.name + '" is sent by Elevate itself, so it cannot be deleted. The owner can change its words.'); crmKeep('emailTpls', t); const used = mailUsedBy(t.id).map(w => w.name); dropMail(t.id); return { deleted: t.name, workflows_that_keep_its_words: used }; }
   if (name === 'create_lead') { const r = apiLead(d); return r.error ? fail(r.error) : { project_id: r.id, name: r.name, added: true }; }
   if (name === 'move_stage') {
     const p = P(d.project_id), st = mcpStage(d.stage); if (!p) return fail('No project with that id.'); if (!st) return fail('No stage called "' + str(d.stage, 60) + '". Stages: ' + stagesOn().map(s => s.name).join(', '));
@@ -3037,14 +3253,22 @@ function mcpCall(a) {
   if (name === 'create_workflow') {
     const nm = str(d.name, 120), tt = str(d.trigger, 40), steps = Array.isArray(d.steps) ? d.steps : []; if (!nm) return fail('A name is required.'); if (!TRIGGERS[tt]) return fail('Unknown trigger. Use one of: ' + Object.keys(TRIGGERS).join(', ')); if (!steps.length) return fail('Add at least one step.');
     const trigger = { type: tt }; if (tt === 'stage_entered') { const st = mcpStage(d.stage); if (!st) return fail('This trigger needs a stage. Stages: ' + stagesOn().map(s => s.name).join(', ')); trigger.stageId = st.id; } if (tt === 'payment_received') trigger.firstOnly = !!d.first_payment_only;
+    const evType = v => { const k = str(v, 120).toLowerCase(); return S.settings.sessionTypes.find(t => t.id === v || t.name.trim().toLowerCase() === k); }, evNames = () => S.settings.sessionTypes.map(t => t.name).join(', '), dateKey = v => { const k = str(v, 120), l = wfDates(); return (l.find(x => x[0] === k || x[1].toLowerCase() === k.toLowerCase()) || [''])[0]; };
+    if (tt === 'form_submitted' && d.form_id) { const f = S.forms.find(e => e.id === str(d.form_id, 60)); if (!f) return fail('No form with that id. Forms: ' + S.forms.map(e => e.name + ' (' + e.id + ')').join(', ')); trigger.formId = f.id; }
+    if (/^appointment_/.test(tt) && d.event_type) { const t = evType(d.event_type); if (!t) return fail('No event type called "' + str(d.event_type, 80) + '". Event types: ' + evNames()); trigger.typeId = t.id; }
+    if (tt === 'no_reply') trigger.days = Math.max(1, Math.min(365, Math.round(Number(d.days)) || 3)); if (tt === 'before_date') { trigger.days = Math.max(0, Math.min(365, Math.round(Number(d.days)) || 7)); trigger.booked = d.booked_only !== false; if (d.date_field) { const k = dateKey(d.date_field); if (!k) return fail('No date called "' + str(d.date_field, 80) + '". See dates in list_workflows.'); trigger.field = k; } }
+    if (tt === 'tag_added') trigger.tag = str(d.tag, 60);
     const out = []; let err = '';
     // Steps are kept in one list, in order. A step inside a path carries the id of its "if" step and which path it is on.
     const add = (list, parent, path, depth) => {
       for (const x of list) {
         if (err) return; if (out.length >= 500) { err = 'That is more than 500 steps. Split it into two workflows and join them with a start step.'; return; }
-        const t = str(x && x.type, 20), unit = ['minutes', 'hours', 'days'].includes(x.wait_unit) ? x.wait_unit : 'days', anchor = x.timing === 'before_wedding' ? 'before_event' : x.timing === 'after_wedding' ? 'after_event' : 'after_prev', s = { id: uid('ws'), type: t, approve: false, delay: { n: Math.min(730, Math.max(0, Number(x.wait) || 0)), unit: anchor === 'after_prev' ? unit : 'days', anchor } };
+        const t = str(x && x.type, 20), unit = ['minutes', 'hours', 'days'].includes(x.wait_unit) ? x.wait_unit : 'days', anchor = { before_wedding: 'before_event', after_wedding: 'after_event', before_event: 'before_event', after_event: 'after_event', before_appointment: 'before_appt', after_appointment: 'after_appt', before_date: 'before_field', after_date: 'after_field' }[x.timing] || 'after_prev', s = { id: uid('ws'), type: t, approve: false, delay: { n: Math.min(730, Math.max(0, Number(x.wait) || 0)), unit: anchor === 'after_prev' || /_appt$/.test(anchor) ? unit : 'days', anchor } };
+        if (/_field$/.test(anchor)) { s.delay.field = dateKey(x.date_field); if (!s.delay.field) { err = 'Timing before_date and after_date need date_field, one of the dates in list_workflows.'; return; } }
         if (parent) { s.in = parent; s.path = path; }
-        if (t === 'email') { const tp = S.emailTpls.find(e => e.id === str(x.email_template_id, 60)); if (tp) s.tplId = tp.id; else if (str(x.subject, 300) && str(x.body, 20000)) { s.subject = str(x.subject, 300); s.body = str(x.body, 20000); } else { err = 'An email step needs email_template_id from list_workflows, or a subject and a body.'; return; } s.approve = true; }
+        if (t === 'email') { const tp = S.emailTpls.find(e => e.id === str(x.email_template_id, 60)); if (tp) s.tplId = tp.id; else if (str(x.subject, 300) && str(x.body, 20000)) { s.subject = str(x.subject, 300); s.body = str(x.body, 20000); } else { err = 'An email step needs email_template_id from list_workflows, or a subject and a body.'; return; } s.approve = x.mode !== 'draft'; if (x.mode === 'draft') s.draft = true; }
+        else if (t === 'send') { const w = str(x.what, 20); if (!WF_SEND[w] || w === 'file') { err = 'A send step needs what: booking, link, proposal, invoice or contract. A file has to be added by the owner on the workflow map.'; return; } s.what = w; s.approve = !!SEND_DOC[w]; if (x.event_type) { const e = evType(x.event_type); if (!e) { err = 'No event type called "' + str(x.event_type, 80) + '". Event types: ' + evNames(); return; } s.typeId = e.id; } if (w === 'link') { if (!/^https:\/\/\S+$/i.test(x.url || '')) { err = 'A send step for a link needs url, starting with https://'; return; } s.url = str(x.url, 600); } if (x.subject) s.subject = str(x.subject, 300); if (x.body) { s.body = str(x.body, 20000); if (!/send\.link/.test(s.body)) s.body += '\n\n{{send.link}}'; } }
+        else if (t === 'until') { const w = str(x.what, 20) || 'form'; if (!WF_UNTIL[w]) { err = 'An until step needs what: ' + Object.keys(WF_UNTIL).join(', '); return; } s.until = w; s.max = Math.max(0, Math.min(730, Math.round(Number(x.max_days)) || 0)); s.then = x.if_not === 'stop' ? 'stop' : 'go'; s.delay = { n: 0, unit: 'days', anchor: 'after_prev' }; if (w === 'form' && x.form_id) { const f = S.forms.find(e => e.id === str(x.form_id, 60)); if (!f) { err = 'No form with that id for the until step.'; return; } s.formId = f.id; } if (w === 'call' && x.event_type) { const e = evType(x.event_type); if (!e) { err = 'No event type called "' + str(x.event_type, 80) + '". Event types: ' + evNames(); return; } s.typeId = e.id; } }
         else if (t === 'form') { const f = S.forms.find(e => e.kind === 'questionnaire' && e.id === str(x.form_id, 60)); if (!f) { err = 'A form step needs form_id from list_workflows.'; return; } s.formId = f.id; }
         else if (t === 'task' || t === 'tag' || t === 'untag' || t === 'note' || t === 'text' || t === 'claude') { s.title = str(x.title, t === 'tag' || t === 'untag' ? 60 : 1200); if (!s.title) { err = 'A ' + t + ' step needs a title.'; return; } if (t === 'task') s.dueIn = 1; if (t === 'text') s.approve = true; }
         else if (t === 'stage') { const st = mcpStage(x.stage); if (!st) { err = 'A stage step needs a stage name.'; return; } s.stageId = st.id; }
@@ -3055,7 +3279,7 @@ function mcpCall(a) {
         else if (t === 'if') {
           if (depth >= 6) { err = 'An if step can sit at most six deep.'; return; }
           s.any = x.match === 'any'; s.tests = [];
-          for (const c of Array.isArray(x.tests) ? x.tests.slice(0, 12) : []) { const k = str(c && c.test, 30), def = WF_TESTS[k]; if (!def) { err = 'Unknown test "' + k + '". Use one of: ' + Object.keys(WF_TESTS).join(', '); return; } let v = str(c.value, 200); if (def[1] === 'stage') { const st = mcpStage(v); if (!st) { err = 'The test ' + k + ' needs a stage name.'; return; } v = st.id; } else if (def[1] && !v) { err = 'The test ' + k + ' needs a value.'; return; } if (k === 'said') { const f = S.forms.find(e => e.id === str(c.form_id, 60)), fl = f && f.fields.find(e => e.id === str(c.question_id, 60)); if (!fl) { err = 'The test said needs form_id and question_id of a question that exists.'; return; } s.tests.push({ k, v, f: f.id + '|' + fl.id }); continue; } s.tests.push(def[1] ? { k, v } : { k }); }
+          for (const c of Array.isArray(x.tests) ? x.tests.slice(0, 12) : []) { const k = str(c && c.test, 30), def = WF_TESTS[k]; if (!def) { err = 'Unknown test "' + k + '". Use one of: ' + Object.keys(WF_TESTS).join(', '); return; } let v = str(c.value, 200); if (def[1] === 'stage') { const st = mcpStage(v); if (!st) { err = 'The test ' + k + ' needs a stage name.'; return; } v = st.id; } else if (def[1] === 'form') { const f = S.forms.find(e => e.id === (v || str(c.form_id, 60))); if (!f) { err = 'The test ' + k + ' needs a form id in value.'; return; } v = f.id; } else if (def[1] && !v) { err = 'The test ' + k + ' needs a value.'; return; } if (k === 'said') { const f = S.forms.find(e => e.id === str(c.form_id, 60)), fl = f && f.fields.find(e => e.id === str(c.question_id, 60)); if (!fl) { err = 'The test said needs form_id and question_id of a question that exists.'; return; } s.tests.push({ k, v, f: f.id + '|' + fl.id }); continue; } s.tests.push(def[1] ? { k, v } : { k }); }
           if (!s.tests.length) { err = 'An if step needs at least one test.'; return; }
           out.push(s); add(Array.isArray(x.yes) ? x.yes : [], s.id, 'yes', depth + 1); add(Array.isArray(x.no) ? x.no : [], s.id, 'no', depth + 1); continue;
         }
@@ -3094,11 +3318,11 @@ function composioEvent(a) {
     "(ensureTokens(mkToken), EVENTS.length = 0, true)": function (a) { return ((ensureTokens(mkToken), EVENTS.length = 0, true)); },
     "(ensureTokens(mkToken), tick(), true)": function (a) { return ((ensureTokens(mkToken), tick(), true)); },
     "(m => { if (m) { m.status = a.status; m.error = a.error; if (a.status === 'sent') m.ts = nowISO(); if (a.status === 'failed') m.tries = (m.tries || 0) + 1; } })(S.messages.find(m => m.id === a.id))": function (a) { return ((m => { if (m) { m.status = a.status; m.error = a.error; if (a.status === 'sent') m.ts = nowISO(); if (a.status === 'failed') m.tries = (m.tries || 0) + 1; } })(S.messages.find(m => m.id === a.id))); },
-    "(p => p ? p.id : null)(projectByToken(a))": function (a) { return ((p => p ? p.id : null)(projectByToken(a))); },
+    "(p => p ? { id: p.id, given: p.given || [] } : null)(projectByToken(a))": function (a) { return ((p => p ? { id: p.id, given: p.given || [] } : null)(projectByToken(a))); },
     "(p => { if (p && p.autopay) p.autopay.on = false; })(proj(a))": function (a) { return ((p => { if (p && p.autopay) p.autopay.on = false; })(proj(a))); },
     "({ e: (S.settings.alerts || {}).byEmail !== false, p: (S.settings.alerts || {}).byPush !== false })": function (a) { return (({ e: (S.settings.alerts || {}).byEmail !== false, p: (S.settings.alerts || {}).byPush !== false })); },
     "({ name: S.settings.studio.name, email: S.settings.studio.email })": function (a) { return (({ name: S.settings.studio.name, email: S.settings.studio.email })); },
-    "({ wanted: contactEmails(), own: S.settings.studio.email })": function (a) { return (({ wanted: contactEmails(), own: S.settings.studio.email })); },
+    "({ wanted: contactEmails(), own: S.settings.studio.email, forms: formSenders() })": function (a) { return (({ wanted: contactEmails(), own: S.settings.studio.email, forms: formSenders() })); },
     "S.messages.filter(m => m.dir === 'out' && m.status === 'sending').slice(0, 12).map(m => ({ id: m.id, n: m.tries || 0, to: m.to, subject: m.subject, body: m.body }))": function (a) { return (S.messages.filter(m => m.dir === 'out' && m.status === 'sending').slice(0, 12).map(m => ({ id: m.id, n: m.tries || 0, to: m.to, subject: m.subject, body: m.body }))); },
     "agreementSend(a)": function (a) { return (agreementSend(a)); },
     "agreementSign(a)": function (a) { return (agreementSign(a)); },
@@ -3128,10 +3352,14 @@ function composioEvent(a) {
     "externalCancel({ key: str(a.key, 300), rescheduled: !!a.rescheduled })": function (a) { return (externalCancel({ key: str(a.key, 300), rescheduled: !!a.rescheduled })); },
     "filmOrder(a)": function (a) { return (filmOrder(a)); },
     "filmsPaid(a)": function (a) { return (filmsPaid(a)); },
+    "formIn(a)": function (a) { return (formIn(a)); },
     "galleryEmail(a)": function (a) { return (galleryEmail(a)); },
     "galleryFace()": function (a) { return (galleryFace()); },
+    "galleryPage(a)": function (a) { return (galleryPage(a)); },
     "galleryProof(a)": function (a) { return (galleryProof(a)); },
     "gallerySelection(a)": function (a) { return (gallerySelection(a)); },
+    "gcalDone(a)": function (a) { return (gcalDone(a)); },
+    "gcalTodo()": function (a) { return (gcalTodo()); },
     "geoSave(a)": function (a) { return (geoSave(a)); },
     "geoWanted()": function (a) { return (geoWanted()); },
     "hostIds()": function (a) { return (hostIds()); },
@@ -3166,7 +3394,7 @@ function composioEvent(a) {
     "setExternal([])": function (a) { return (setExternal([])); },
     "setExternal(a)": function (a) { return (setExternal(a)); },
     "setHostExternal(a)": function (a) { return (setHostExternal(a)); },
-    "setHostZoom(a)": function (a) { return (setHostZoom(a)); },
+    "setHostZoom(a.on, a.meet, a.gcal)": function (a) { return (setHostZoom(a.on, a.meet, a.gcal)); },
     "siteData()": function (a) { return (siteData()); },
     "siteData(true)": function (a) { return (siteData(true)); },
     "subscribeOp(a)": function (a) { return (subscribeOp(a)); },

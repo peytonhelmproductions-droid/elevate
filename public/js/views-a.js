@@ -2,11 +2,12 @@
 /* Dashboard, pipeline and the project workspace. */
 
 /* ---------- shared metrics ---------- */
-function payments() { return S.invoices.flatMap(inv => inv.schedule.filter(x => x.paidAt).map(x => ({ ts: x.paidAt, amount: x.amount, inv, part: x }))); }
+// Every payment with a date. payments(true) also holds the ones an import brought in without one.
+function payments(all) { return S.invoices.flatMap(inv => inv.schedule.filter(x => x.paidAt && (all || payDated(inv, x))).map(x => ({ ts: x.paidAt, amount: x.amount, inv, part: x }))); }
 function openParts() { return S.invoices.filter(i => i.status !== 'draft' && proj(i.projectId) && proj(i.projectId).status === 'active').flatMap(inv => inv.schedule.filter(x => !x.paidAt).map(x => ({ inv, part: x, p: proj(inv.projectId) }))); }
 function metrics() {
   const now = Date.now(), d30 = now - 30 * 864e5, d60 = now - 60 * 864e5, yr = String(new Date().getFullYear()), mo = today().slice(0, 7);
-  const leads = S.projects, t = x => new Date(x).getTime();
+  const leads = S.projects.filter(leadDated), t = x => new Date(x).getTime();
   const new30 = leads.filter(p => t(p.created) >= d30).length, prev30 = leads.filter(p => t(p.created) >= d60 && t(p.created) < d30).length;
   const resp = leads.filter(p => p.firstResponseAt && !p.imp && t(p.created) >= now - 180 * 864e5).map(p => (t(p.firstResponseAt) - t(p.created)) / 6e4);
   const decided = leads.filter(p => t(p.created) >= now - 365 * 864e5 && (p.bookedAt || p.status === 'lost' || t(p.created) < now - 30 * 864e5));
@@ -35,8 +36,8 @@ function periodRange(k) {
 }
 /* Everything is counted for the chosen time frame. Rates about leads follow the leads who inquired in it. */
 function salesStats(k) {
-  const [from, to] = periodRange(k), inP = iso => { const x = dayOf(iso); return x >= from && x < to; }, td = today(), pct = (a, b) => (b ? Math.round(a / b * 100) : null);
-  const leads = S.projects.filter(p => inP(p.created)), booked = S.projects.filter(p => p.bookedAt && inP(p.bookedAt));
+  const [from, to] = periodRange(k), all = k === 'all', known = p => (all ? !p.books : leadDated(p)), inP = iso => { const x = dayOf(iso); return x >= from && x < to; }, td = today(), pct = (a, b) => (b ? Math.round(a / b * 100) : null);
+  const leads = S.projects.filter(p => known(p) && inP(p.created)), booked = S.projects.filter(p => p.bookedAt && known(p) && inP(p.bookedAt));
   const live = S.appts.filter(a => a.status !== 'cancelled' && salesAppt(a)), calls = live.filter(a => inP(a.start)), past = calls.filter(a => a.outcome || a.start.slice(0, 10) < td), cancelled = S.appts.filter(a => a.status === 'cancelled' && salesAppt(a) && inP(a.start)).length;
   const showed = past.filter(a => a.outcome === 'showed'), marked = past.filter(a => a.outcome === 'showed' || a.outcome === 'noshow').length + cancelled, withCall = new Set(live.filter(a => a.projectId).map(a => a.projectId));
   // Calls that never went through the scheduler (booked elsewhere before an import, or a card moved by hand) count too, by what the stages say.
@@ -44,9 +45,15 @@ function salesStats(k) {
   const closed = showed.filter(a => { const p = proj(a.projectId); return p && p.bookedAt; }).length + scShow.filter(x => x.won).length, replied = leads.filter(p => p.firstResponseAt).length, called = leads.filter(p => withCall.has(p.id) || scAll.has(p.id)).length, won = leads.filter(p => p.bookedAt).length;
   const byType = {}; booked.forEach(p => { const t = p.type || 'Other'; byType[t] = (byType[t] || 0) + 1; });
   const value = booked.reduce((s, p) => s + (projMoney(p).total || p.estValue || 0), 0), nShow = showed.length + scShow.length, nMark = marked + scMark;
-  return { leads: leads.length, booked: booked.length, byType, value, cash: payments().filter(x => inP(x.ts)).reduce((s, x) => s + x.amount, 0),
+  return { leads: leads.length, booked: booked.length, byType, value, cash: payments(all).filter(x => inP(x.ts)).reduce((s, x) => s + x.amount, 0),
     replied, replyRate: pct(replied, leads.length), called, callRate: pct(called, leads.length), calls: calls.length + scIn.length, marked: nMark, showed: nShow, showRate: pct(nShow, nMark), unmarked: past.length - (marked - cancelled),
     closed, closeRate: pct(closed, nShow), won, leadRate: pct(won, leads.length), oneIn: won ? Math.round(leads.length / won * 10) / 10 : null };
+}
+/* What an import left without a date, said once, with the way to fix it. */
+function undatedNote() {
+  const money0 = payments(true).filter(x => !payDated(x.inv, x.part)), sum = r2(money0.reduce((n, x) => n + x.amount, 0)), n = S.projects.filter(p => !p.books && !leadDated(p)).length; if (!sum && !n) return '';
+  const what = [sum ? money(sum) + ' in payments' : '', n ? `${n} ${kw(n === 1 ? 'project' : 'projects', n === 1 ? 'lead' : 'leads')}` : ''].filter(Boolean).join(' and '), hb = S.projects.some(p => /HoneyBook/.test(p.source || '')) || impList().some(x => x.source === 'HoneyBook');
+  return `<div class="note" id="undated" style="margin-bottom:14px"><div class="row between"><div class="grow"><b>${what} came in with no date.</b> <span class="small">They count under All time, and are left out of months and years so those stay right. ${sum && hb ? 'Import HoneyBook\'s "Payments completed" report and the dates fill in.' : sum ? 'Import a list of payments with dates and they fill in.' : ''}</span></div><button type="button" class="btn sm" data-act="imp.open" data-src="${hb ? 'honeybook' : ''}">Import dates</button></div></div>`;
 }
 function statsBlock(link) {
   const k = S.settings.meta.period || 'd30', s = salesStats(k), m = metrics(), pc = v => (v == null ? '—' : v + '%');
@@ -87,16 +94,17 @@ function attention() {
 function okCard() {
   const list = okItems(); if (!list.length) return '';
   const mails = list.filter(x => x.mail).length;
-  const row = x => `<div class="item ok-row"><div class="grow"><b>${esc(x.who)}</b><div class="small muted">${esc(x.what)}</div></div>${typeof AU_OK === 'object' && AU_OK[x.k] ? AU_OK[x.k](x) : x.k === 'sign' ? `<button class="btn sm" data-act="go" data-to="project-${x.pid}" data-tab="files">Read it</button><button class="btn sm primary" data-act="ok.yes" data-k="sign" data-id="${x.id}">Sign</button>` : `<button class="btn sm ghost" data-act="ok.see" data-k="${x.k}" data-id="${x.id}">Read it</button><button class="btn sm" data-act="ok.no" data-k="${x.k}" data-id="${x.id}">Skip</button><button class="btn sm primary" data-act="ok.yes" data-k="${x.k}" data-id="${x.id}">Send</button>`}</div>`;
+  const row = x => `<div class="item ok-row"><div class="grow"><b>${esc(x.who)}</b><div class="small muted">${esc(x.what)}</div></div>${typeof AU_OK === 'object' && AU_OK[x.k] ? AU_OK[x.k](x) : x.k === 'sign' ? `<button class="btn sm" data-act="go" data-to="project-${x.pid}" data-tab="files">Read it</button><button class="btn sm primary" data-act="ok.yes" data-k="sign" data-id="${x.id}">Sign</button>` : x.draft ? `<button class="btn sm" data-act="ok.no" data-k="msg" data-id="${x.id}">Skip</button><button class="btn sm primary" data-act="ok.see" data-k="msg" data-id="${x.id}">Finish it</button>` : `<button class="btn sm ghost" data-act="ok.see" data-k="${x.k}" data-id="${x.id}">Read it</button><button class="btn sm" data-act="ok.no" data-k="${x.k}" data-id="${x.id}">Skip</button><button class="btn sm primary" data-act="ok.yes" data-k="${x.k}" data-id="${x.id}">Send</button>`}</div>`;
   return `<div class="card home-ok" data-dash="ok"><div class="card-head"><div><h2>Ready for your OK</h2><p class="small muted">Elevate got ${list.length === 1 ? 'this' : 'these'} ready. Nothing goes out until you say so.</p></div>${mails > 1 ? `<button class="btn sm primary" data-act="ok.all">Send all ${mails}</button>` : ''}</div><div class="list">${list.map(row).join('')}</div></div>`;
 }
 // What an email will say once it is sent, with the client's own details filled in.
 function okText(d) {
   if (d.k === 'msg') { const m = S.messages.find(x => x.id === d.id); return m ? { to: m.to, subject: m.subject, body: m.body } : null; }
   const r = S.runs.find(x => x.id === d.id), st = r && r.steps.find(x => x.status === 'approval'), p = r && proj(r.projectId); if (!st || !p) return null;
-  if (st.type === 'text') return { to: contactOf(p).phone || '', subject: '', body: fill(st.title || '', p) };
+  if (st.type === 'text') return { to: contactOf(p).phone || '', subject: '', body: runFill(st.title || '', p, r) };
+  if (st.type === 'send') { const w = SEND_MAIL[st.what] || SEND_MAIL.link, x = { 'send.link': sendLink(st, p) }; return { to: contactOf(p).email, subject: runFill(st.subject || w[0], p, r, x), body: runFill(st.body || w[1], p, r, x) }; }
   const t = S.emailTpls.find(x => x.id === st.tplId), m = t || { subject: st.subject || '', body: st.body || '' };
-  return { to: contactOf(p).email, subject: fill(m.subject, p), body: fill(m.body, p) };
+  return { to: contactOf(p).email, subject: runFill(m.subject, p, r), body: runFill(m.body, p, r) };
 }
 async function okSend(d, el) {
   if (d.k === 'sign') { const c = S.contracts.find(x => x.id === d.id); if (!c || c.status !== 'signed') return; countersign(c); log(proj(c.projectId), 'contract', 'Contract countersigned'); return; }
@@ -136,6 +144,7 @@ function startSteps() {
     { text: other ? 'Set your offers and prices' : 'Set your packages and prices', note: 'The ones in here now are examples.', done: typeof exLeft === 'function' ? !exLeft() : !!s.meta.pkgSeen, btn: 'Open', act: 'start.pkg', alt: HOSTED ? ['Read them from my website', 'sw.open'] : null },
     { text: 'Connect your email', note: 'So Elevate can email your clients, and email you if you forget your password.', done: HOSTED ? !!cfg.email : s.email.mode === 'gmail', btn: 'Set up', act: 'set.open', s: 'email' },
     { text: 'Set up card payments', note: 'Clients can then pay you online.', done: HOSTED ? !!(cfg.stripe || cfg.paypal || cfg.square || s.payments.link) : !!s.payments.link, btn: 'Set up', act: 'set.open', s: 'payments' },
+    { text: 'Connect your Google Calendar', note: 'Busy times there close here, and bookings show up there. Use another calendar? Press Skip.', done: !!s.availability.gcalOn || !!s.meta.gcalSkip || !!(HOSTED && typeof ME !== 'undefined' && ME.calendar && ME.calendar.connected), btn: 'Connect', act: 'gcal.open', skip: 'gcalSkip' },
     { text: 'Put a form on your website', note: 'New leads then land in your pipeline by themselves.', done: !!s.meta.formShared || S.projects.some(p => !p.sample && !p.imp && /form/i.test(p.source || '')), btn: 'Open', act: 'start.form' },
     { text: 'Bring your clients over from your old CRM', note: 'Starting fresh? Press Skip.', done: (s.meta.imports || []).length > 0 || !!s.meta.impSkip || S.projects.some(p => p.imp), btn: 'Import', act: 'start.imp', skip: 'impSkip' },
     { text: 'Add Elevate to your phone as an app', note: 'It opens from your home screen like any other app.', done: !!s.meta.appAdded || !!s.meta.appSkip || asApp(), btn: 'Show me', act: 'start.phone', skip: 'appSkip' }
@@ -179,7 +188,7 @@ VIEWS.dashboard = () => {
   const start = mine && !S.settings.meta.startHide && left ? `<div class="card start" data-dash="setup" data-more><div class="card-head"><div class="row" style="gap:10px"><svg class="ring" viewBox="0 0 36 36" width="34" height="34" role="img" aria-label="${steps.length - left} of ${steps.length} done"><circle cx="18" cy="18" r="15" fill="none" stroke="var(--line-2)" stroke-width="4"/><circle cx="18" cy="18" r="15" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" stroke-dasharray="${Math.round((steps.length - left) / steps.length * 94.2)} 94.2" transform="rotate(-90 18 18)"/></svg><h2>Setup checklist</h2></div><button class="btn sm ghost" data-act="start.hide">Hide</button></div>
     <p class="small muted" style="margin-bottom:8px">${left} step${left === 1 ? '' : 's'} left. Any order.</p>
     <div class="list">${steps.map((x, n) => `<div class="item ${x.done ? 'done' : ''}"><span class="stepdot">${x.done ? '✓' : n + 1}</span><div class="grow">${esc(x.text)}${x.note && !x.done ? `<span class="small muted" style="display:block">${esc(x.note)}</span>` : ''}</div>${x.done ? '<span class="small muted">Done</span>' : `${x.skip ? `<button class="btn sm ghost" data-act="start.skip" data-k="${x.skip}">Skip</button>` : ''}${x.alt ? `<button class="btn sm" data-act="${x.alt[1]}">${esc(x.alt[0])}</button>` : ''}<button class="btn sm" data-act="${x.act}" ${x.s ? `data-s="${x.s}"` : ''}>${x.btn}</button>`}</div>`).join('')}</div><button class="btn sm ghost phone-only" data-act="ui.more" data-label="Show all steps">Show all steps</button>
-    <p class="small muted start-foot">${HOSTED && !S.projects.length ? 'Want to look around first? <button class="linkish" data-act="data.loadSample">Load sample clients</button>. You can remove them at any time. ' : ''}Stuck on a step? Your Claude or ChatGPT can do most of these with you. <a href="#connections" data-act="go" data-to="connections">Connect one</a>.</p></div>` : '';
+    <p class="small muted start-foot">${HOSTED && !S.projects.length ? 'Want to look around first? <button class="linkish" data-act="data.loadSample">Load sample clients</button>. You can remove them at any time. ' : ''}Stuck on a step? If you use Claude or ChatGPT, it can do most of these with you. <a href="#connections" data-act="go" data-to="connections">Connect one</a>.</p></div>` : '';
   // The top of Home: a greeting with one plain line about today, the last six months of bookings, and four numbers.
   const enter = V.homeIn !== false && typeof document !== 'undefined'; V.homeIn = false; if (enter) setTimeout(homeCount, 0); if (V.dashEdit && mine && typeof document !== 'undefined') setTimeout(dashEditWire, 0);
   const nx = next[0], nd = nx ? dayDiff(nx.eventDate, td) : 0, line0 = (att.length ? `${att.length} ${att.length === 1 ? 'thing needs' : 'things need'} you.` : 'Nothing needs you right now.') + (nx ? ` Next event: ${coupleName(contactOf(nx))}, ${nd === 0 ? 'today' : nd === 1 ? 'tomorrow' : 'in ' + nd + ' days'}.` : '');
@@ -237,7 +246,7 @@ VIEWS.dashboard = () => {
   // Tasks: the next few, checked off right here.
   const tasksCard = `<div class="card" data-dash="tasks"><div class="card-head"><h2>Tasks</h2><a href="#tasks" data-act="go" data-to="tasks" class="small">All tasks${openTasks.length > 6 ? ' (' + openTasks.length + ')' : ''}</a></div>
     ${openTasks.length ? `<div class="list">${openTasks.slice(0, 6).map(t => { const p = t.projectId && proj(t.projectId); return `<div class="item task-row"><label class="check"><input type="checkbox" data-chg="task.toggle" data-id="${t.id}" aria-label="Done: ${esc(t.title)}"><span></span></label><div class="grow"><span class="task-t">${esc(t.title)}</span><div class="small muted">${p ? esc(p.name) : ''}${p && t.due ? ' · ' : ''}${t.due ? `<span${t.due < td ? ' style="color:var(--bad)"' : ''}>${t.due < td ? 'Overdue, ' : t.due === td ? 'Today' : ''}${t.due === td ? '' : esc(fmtD(t.due))}</span>` : ''}</div></div></div>`; }).join('')}</div>` : '<p class="small muted">Nothing to do. Tasks you add, and reminders the CRM makes for you, show here.</p>'}
-    <form data-form="task.quick" class="row task-quick"><input class="inp" name="title" placeholder="Add a task" aria-label="Add a task" autocomplete="off"><button class="btn sm">Add</button></form></div>`;
+    <form data-form="task.quick" class="row task-quick"><input class="inp" name="title" data-smartdue placeholder="Add a task, like: call Ava next Monday" aria-label="Add a task" autocomplete="off"><button class="btn sm">Add</button>${sdBits}</form></div>`;
   // The first days: nothing to count yet, so Home is a welcome, the setup steps, and today. The numbers arrive with the first booking or payment.
   if (start && !V.dashEdit && !pays.length && !S.projects.some(p => p.bookedAt) && S.projects.length <= 3) return `<div class="home first-day${enter ? ' enter' : ''}"><div class="home-hero"><div class="home-hello"><p class="home-date">${esc(fmtLong(td))}</p><h1>Welcome, ${esc(who || 'there')}</h1><p class="home-line">A few short steps and you are ready for your first lead. Your numbers show here once there is something to count.</p></div></div>
   <div class="dash">${okCard()}${start}<div class="home-row">${todayCard}${tasksCard}</div></div></div>`;
@@ -255,7 +264,7 @@ VIEWS.dashboard = () => {
         ${next.length ? `<div class="list">${next.map(p => { const mm = projMoney(p); return `<div class="item click" data-act="go" data-to="project-${p.id}">${dateBlock(p.eventDate)}<div class="grow"><b>${esc(coupleName(contactOf(p)))}</b><div class="small muted">${esc(p.venue || 'Location not set')} · in ${dayDiff(p.eventDate, td)} days</div></div>${mm.balance > 0 ? `<span class="small num muted">${money(mm.balance)} due</span>` : pill('Paid', 'good')}</div>`; }).join('')}</div>` : empty('No upcoming events', 'Booked clients appear here.', 'cal')}</div>`}
       <div class="card" data-dash="calls"><div class="card-head"><h2>Upcoming calls</h2></div>
         ${appts.length ? `<div class="list">${appts.map(a => `<div class="item"><div class="grow"><b>${esc(a.title)}</b> with ${esc(a.name)}<div class="small muted">${esc(fmtD(a.start.slice(0, 10), { weekday: 'short', month: 'short', day: 'numeric' }))} at ${hm12(hm(a.start.slice(11)))} · ${esc(a.location)}</div></div></div>`).join('')}</div>` : empty('Nothing scheduled', 'Share your booking page so clients can schedule a call.')}</div>
-      ${(() => { const by = {}; S.projects.forEach(p => { const k = p.source || 'Not set', r = by[k] || (by[k] = { n: 0, b: 0 }); r.n++; if (p.bookedAt) r.b++; }); const rows = Object.entries(by).sort((x, y) => y[1].n - x[1].n), top = rows[0], topB = rows.slice().sort((x, y) => y[1].b - x[1].b)[0];
+      ${(() => { const by = {}; S.projects.forEach(p => { if (p.books) return; const k = p.source || 'Not set', r = by[k] || (by[k] = { n: 0, b: 0 }); r.n++; if (p.bookedAt) r.b++; }); const rows = Object.entries(by).sort((x, y) => y[1].n - x[1].n), top = rows[0], topB = rows.slice().sort((x, y) => y[1].b - x[1].b)[0];
         return `<div class="card" data-dash="sources"><div class="card-head"><h2>Where leads come from</h2></div>${rows.length ? `<p class="small muted" style="margin-bottom:8px">Most inquiries: <b>${esc(top[0])}</b>${topB && topB[1].b ? `. Most bookings: <b>${esc(topB[0])}</b>` : ''}.</p><div class="list">${rows.slice(0, 6).map(([k, r]) => `<div class="item"><div class="grow"><b>${esc(k)}</b></div><span class="small muted">${r.n} lead${r.n === 1 ? '' : 's'} · ${r.b} booked</span></div>`).join('')}</div>` : '<p class="small muted">Nothing yet. Sources fill in as leads arrive.</p>'}</div>`; })()}
       ${typeof adsCard === 'function' ? adsCard() : ''}
   ${lean ? '</details>' : flat ? '' : `</div><details class="home-rest" id="home-more" ${V.dashEdit || V.homeAll ? 'open' : ''}><summary data-act="home.rest">More numbers</summary>${numsBlock}</details><div>`}
@@ -499,18 +508,18 @@ ACT['pipe.stageAll'] = d => { V.lf = Object.assign(V.lf || {}, { show: 'all', q:
 ACT['pipe.view'] = d => { if (d.v === 'board' || d.v === 'list') { S.settings.meta.pipeView = d.v; save(); return go('pipeline'); } V.lf.show = d.v === 'lost' ? 'lost' : d.v === 'clients' ? 'clients' : 'all'; V.lf.stage = ''; go('leads'); };
 
 /* ---------- leads: the same records as the pipeline, as one sortable table ---------- */
-const LEAD_COLS = [['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['date', 'Event date'], ['venue', 'Location'], ['stage', 'Stage'], ['owner', 'Owner'], ['source', 'Source'], ['value', 'Value'], ['created', 'Came in'], ['last', 'Last contact']];
+const LEAD_COLS = [['name', 'Name'], ['email', 'Email'], ['phone', 'Phone'], ['date', 'Event date'], ['venue', 'Location'], ['stage', 'Stage'], ['owner', 'Owner'], ['source', 'Source'], ['referrer', 'Referred by'], ['value', 'Value'], ['created', 'Came in'], ['last', 'Last contact']];
 const trackText = p => Object.keys(p.tracking || {}).map(k => k + '=' + p.tracking[k]).join('; ');
 const LEAD_SHOW = [['leads', 'Leads (not booked)'], ['clients', 'Booked clients'], ['lost', 'Lost'], ['all', 'All']];   // a business that is not weddings reads "not closed" and "Clients" (KIND_SAY)
 function leadRows() {
   const f = V.lf, q = (f.q || '').trim().toLowerCase(), last = {};
   S.messages.forEach(m => { if (m.projectId && (m.status === 'sent' || m.status === 'received') && m.ts > (last[m.projectId] || '')) last[m.projectId] = m.ts; });
   const rows = S.projects.filter(p => {
-    const lost = p.status === 'lost', booked = stage(p.stage).kind !== 'lead';
+    if (p.books) return false; const lost = p.status === 'lost', booked = stage(p.stage).kind !== 'lead';
     if (f.show === 'lost' ? !lost : f.show === 'all' ? false : lost || (f.show === 'clients') !== booked) return false;
     return (!f.stage || p.stage === f.stage) && (!f.src || p.source === f.src) && ownerHit(p.ownerId, f.own);
-  }).map(p => { const c = contactOf(p), mm = projMoney(p); return { p, owner: ownerOf(p), name: coupleName(c), email: c.email || '', phone: c.phone || '', date: p.eventDate || '', venue: p.venue || '', stage: p.status === 'lost' ? 'Lost' : stage(p.stage).name, stageN: p.status === 'lost' ? 99 : stageIdx(p.stage), source: p.source || '', value: mm.total || 0, est: mm.est, created: dayOf(p.created), last: dayOf(last[p.id]) }; })
-    .filter(r => !q || [r.name, r.email, r.phone, r.venue, r.p.name, contactOf(r.p).name, contactOf(r.p).partnerName, r.owner].join(' ').toLowerCase().includes(q)).filter(r => leadMore(r, f));
+  }).map(p => { const c = contactOf(p), mm = projMoney(p); return { p, owner: ownerOf(p), name: coupleName(c), email: c.email || '', phone: c.phone || '', date: p.eventDate || '', venue: p.venue || '', stage: p.status === 'lost' ? 'Lost' : stage(p.stage).name, stageN: p.status === 'lost' ? 99 : stageIdx(p.stage), source: p.source || '', referrer: p.referrer || '', value: mm.total || 0, est: mm.est, created: leadDated(p) ? dayOf(p.created) : '', last: dayOf(last[p.id]) }; })
+    .filter(r => !q || [r.name, r.email, r.phone, r.venue, r.p.name, contactOf(r.p).name, contactOf(r.p).partnerName, r.owner, r.referrer].join(' ').toLowerCase().includes(q)).filter(r => leadMore(r, f));
   const k = f.sort === 'stage' ? 'stageN' : f.sort, num = k === 'value' || k === 'stageN';
   // Rows with no value for the sorted column always go last, whichever way the column is sorted.
   const lv = (r, key) => (key.startsWith('cf_') ? cfVal(r.p, key) : r[key]);
@@ -542,7 +551,7 @@ function leadMoreBox(f) {
 const leadSheet = rows => { const cols = LEAD_COLS.filter(c => c[0] !== 'owner' || ownersOn()); return [cols.map(c => c[1]).concat(czFields().map(f => f.label), ['Ad tracking'])].concat(rows.map(r => cols.map(([k]) => (k === 'value' ? r.value || '' : r[k])).concat(czFields().map(f => cfVal(r.p, f.id)), [trackText(r.p)]))); };
 const LEAD_CELL = {
   name: r => `<td class="nowrap"><b>${esc(r.name)}</b></td>`, email: r => `<td>${esc(r.email || '—')}</td>`, phone: r => `<td class="nowrap">${esc(r.phone || '—')}</td>`, date: r => `<td class="nowrap">${r.date ? esc(fmtD(r.date)) : '—'}</td>`, venue: r => `<td class="wrap-less" title="${esc(r.venue || '')}">${esc(r.venue || '—')}</td>`,
-  stage: r => `<td>${pill(r.stage, r.p.status === 'lost' ? 'bad' : stage(r.p.stage).kind === 'lead' ? '' : 'good')}</td>`, owner: r => `<td class="nowrap">${esc(r.owner || '—')}</td>`, source: r => `<td>${esc(r.source || '—')}</td>`, value: r => `<td class="num">${r.value ? money(r.value) + (r.est ? ' <span class="muted xs">est.</span>' : '') : '—'}</td>`,
+  stage: r => `<td>${pill(r.stage, r.p.status === 'lost' ? 'bad' : stage(r.p.stage).kind === 'lead' ? '' : 'good')}</td>`, owner: r => `<td class="nowrap">${esc(r.owner || '—')}</td>`, source: r => `<td>${esc(r.source || '—')}</td>`, referrer: r => `<td>${esc(r.referrer || '—')}</td>`, value: r => `<td class="num">${r.value ? money(r.value) + (r.est ? ' <span class="muted xs">est.</span>' : '') : '—'}</td>`,
   created: r => `<td class="nowrap">${r.created ? esc(fmtD(r.created)) : '—'}</td>`, last: r => `<td class="nowrap">${r.last ? esc(fmtD(r.last)) : '—'}</td>`
 };
 function leadBody(all) {
@@ -560,7 +569,7 @@ function leadBulkBar() {
   const ps = leadPicked(), n = ps.length; if (!n) return ''; const off = ps.filter(p => p.noAuto).length;
   return `<div class="bulk" role="region" aria-label="Actions for the rows you ticked"><b id="lead-picked">${n} picked</b>
     <select class="inp" style="width:auto" data-chg="leads.bulkStage" id="bulk-stage" aria-label="Move to a stage"><option value="">Move to…</option>${opts(stageOpts(''), '')}</select>
-    <select class="inp" style="width:auto" data-chg="leads.bulkSrc" id="bulk-src" aria-label="Set the lead source"><option value="">Set source…</option>${opts(S.settings.sources, '')}</select>
+    <select class="inp" style="width:auto" data-chg="leads.bulkSrc" id="bulk-src" aria-label="Set the lead source"><option value="">Set source…</option>${opts(srcList(), '')}</select>
     ${peopleNow().length > 1 && canReassign() ? `<select class="inp" style="width:auto" data-chg="leads.bulkOwner" id="bulk-owner" aria-label="Give these leads to a person"><option value="">Give to…</option>${opts(peopleNow().map(x => [x.id, x.name]).concat([['-', 'Nobody']]), '')}</select>` : ''}
     ${off ? `<button class="btn sm" data-act="leads.bulk" data-do="autoOn" id="bulk-auto">Turn automatic emails on${off < n ? ' (' + off + ')' : ''}</button>` : `<button class="btn sm" data-act="leads.bulk" data-do="autoOff" id="bulk-auto">Turn automatic emails off</button>`}
     <button class="btn sm" data-act="leads.mail" id="bulk-mail">Email them</button><button class="btn sm" data-act="leads.bulk" data-do="csv">Export</button><button class="btn sm" data-act="leads.bulk" data-do="lost">Mark lost</button><button class="btn sm danger" data-act="leads.bulk" data-do="del" id="bulk-del">Delete</button>
@@ -661,7 +670,7 @@ document.addEventListener('drop', e => { const c = e.target.closest?.('.kcol'); 
 /* new lead: asks only what this kind of business uses, and says where the lead will start */
 ACT['lead.new'] = () => {
   const other = (S.settings.studio || {}).kind === 'other', lv = leadViewNow().fields, has = k => !other || lv.includes(k);
-  const pn = V.route === 'pipeline' ? pipeNow() : null, hp = pn && !pn.fixed ? pn : (typeof homePipe === 'function' ? homePipe() : null), first = hp ? pipeFirst(hp) : (stagesOn().find(x => !x.only) || {}), stSel = sel('Starts in', 'stageId', stageOpts(first && first.id).filter(x => (stage(x[0]) || {}).role !== 'lost'), first ? first.id : ''), srcSel = sel('Source', 'source', S.settings.sources, '', { blank: 'Not sure' });
+  const pn = V.route === 'pipeline' ? pipeNow() : null, hp = pn && !pn.fixed ? pn : (typeof homePipe === 'function' ? homePipe() : null), first = hp ? pipeFirst(hp) : (stagesOn().find(x => !x.only) || {}), stSel = sel('Starts in', 'stageId', stageOpts(first && first.id).filter(x => (stage(x[0]) || {}).role !== 'lost'), first ? first.id : ''), srcSel = sel('Source', 'source', srcList(), '', { blank: 'Not sure' }) + refFld('', '');
   // With a team, a lead added by hand is yours unless new leads all go to one person.
   const lt = (S.settings.meta || {}).leadsTo || '', ownSel = ownersOn() && peopleNow().length > 1 && canReassign() ? sel('Owner', 'ownerId', peopleNow().map(x => [x.id, x.name]), lt && lt !== 'turns' ? lt : peopleAll().logins.length > 1 ? meId() : '', { blank: 'No owner' }) : '';
   openModal('New lead', `<form data-form="lead.new" class="fgrid">
@@ -675,7 +684,7 @@ ACT['lead.new'] = () => {
 };
 FORM['lead.new'] = v => {
   const pn = V.route === 'pipeline' ? pipeNow() : null;   // added from a pipeline's own board: it starts there
-  const p = createLead(v, { silent: !v.auto, home: true, via: 'manual entry', pipe: pn && !pn.fixed && !v.stageId ? pn.id : '', ownerId: !canReassign() ? meId() : v.ownerId != null ? v.ownerId : undefined }); cfSave('project', p, v);
+  v.referrer = refClean(v.referrer); const p = createLead(v, { silent: !v.auto, home: true, via: 'manual entry', pipe: pn && !pn.fixed && !v.stageId ? pn.id : '', ownerId: !canReassign() ? meId() : v.ownerId != null ? v.ownerId : undefined }); cfSave('project', p, v);
   // Started somewhere other than the first stage: put them there, quietly unless the automatic emails were asked for.
   const st = v.stageId && S.settings.stages.find(x => x.id === v.stageId && !x.off); if (st && st.id !== p.stage) { if (st.only) p.pipe = st.only; else delete p.pipe; setStage(p, st.id, { silent: !v.auto }); }
   closeModal(); toast('Lead added'); go('project-' + p.id); commit();
@@ -746,7 +755,7 @@ ACT['proj.wf'] = d => openModal('Start a workflow', `<form data-form="proj.wf"><
 FORM['proj.wf'] = v => { const w = S.workflows.find(x => x.id === v.wf); if (w) startRun(w, proj(v.id), { force: true }); closeModal(); toast('Workflow started'); commit(); };
 
 /* What a lead's page shows is one layout for the whole business (S.settings.custom.leadView): set once, every lead follows it. */
-const LV_FIELDS = [['value', 'Value'], ['date', 'Event date'], ['venue', 'Location'], ['services', 'Services'], ['package', 'Package'], ['budget', 'Budget'], ['source', 'Lead source'], ['owner', 'Owner'], ['pipeline', 'Pipeline'], ['created', 'Came in'], ['last', 'Last contact']];
+const LV_FIELDS = [['value', 'Value'], ['date', 'Event date'], ['venue', 'Location'], ['services', 'Services'], ['package', 'Package'], ['budget', 'Budget'], ['source', 'Lead source'], ['referrer', 'Referred by'], ['owner', 'Owner'], ['pipeline', 'Pipeline'], ['created', 'Came in'], ['last', 'Last contact']];
 // The last time anything passed between you: an email or text either way, or a call you logged.
 function lastContact(p) { let t = ''; S.messages.forEach(m => { if (m.projectId === p.id && (m.status === 'sent' || m.status === 'received') && m.ts > t) t = m.ts; }); (S.texts || []).forEach(x => { if (x.projectId === p.id && x.ts > t) t = x.ts; }); (p.activity || []).forEach(a => { if (a.type === 'call' && a.ts > t) t = a.ts; }); return t; }
 const daysAgo = iso => { const n = dayDiff(today(), dayOf(iso)); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : n + ' days ago'; };
@@ -762,14 +771,14 @@ function leadViewNow() {
   return { fields, cards: c.cards || {}, hideEmpty: c.hideEmpty == null ? other : !!c.hideEmpty, own: !!c.fields };
 }
 /* A detail on the lead page is changed where it stands: press it, type, and it saves when you leave the box. */
-const LV_EDIT = { value: 'number', date: 'date', venue: 'text', budget: 'text', source: 'source' }, lvCanEdit = k => !!LV_EDIT[k] || String(k).startsWith('f:');
+const LV_EDIT = { value: 'number', date: 'date', venue: 'text', budget: 'text', source: 'source', referrer: 'text' }, lvCanEdit = k => !!LV_EDIT[k] || String(k).startsWith('f:');
 ACT['lv.edit'] = (d, el) => { const p = proj(d.id); if (!p || !el) return; const c = contactOf(p), k = d.k, at = `data-chg="lv.set" data-id="${p.id}" data-k="${esc(k)}" id="lv-in"`; let html = '';
-  if (k === 'source') html = `<select class="inp kv-in" ${at}><option value="">Not set</option>${opts(Array.from(new Set(S.settings.sources.concat(p.source || []))), p.source || '')}</select>`;
+  if (k === 'source') html = `<select class="inp kv-in" ${at}><option value="">Not set</option>${opts(srcList(p.source), p.source || '')}</select>`;
   else if (k.startsWith('f:')) { const f = czFields().find(x => 'f:' + x.id === k); if (!f) return; const o = f.on === 'contact' ? c : p, v = o[f.id] == null ? '' : o[f.id]; html = f.type === 'select' ? `<select class="inp kv-in" ${at}><option value="">Not set</option>${opts(f.options || [], v)}</select>` : f.type === 'checkbox' ? `<select class="inp kv-in" ${at}>${opts([['', 'No'], ['Yes', 'Yes']], v)}</select>` : `<input class="inp kv-in" type="${f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text'}" value="${esc(v)}" ${at}>`; }
-  else html = `<input class="inp kv-in" type="${LV_EDIT[k]}" value="${esc(k === 'value' ? p.estValue || '' : k === 'date' ? p.eventDate || '' : k === 'venue' ? p.venue || '' : p.budget || '')}" ${k === 'value' ? 'min="0" inputmode="decimal"' : ''} ${at}>`;
+  else html = `<input class="inp kv-in" type="${LV_EDIT[k]}" value="${esc(k === 'value' ? p.estValue || '' : k === 'date' ? p.eventDate || '' : k === 'venue' ? p.venue || '' : k === 'referrer' ? p.referrer || '' : p.budget || '')}" ${k === 'value' ? 'min="0" inputmode="decimal"' : k === 'referrer' ? 'list="ref-names" maxlength="80" autocomplete="off" placeholder="Vendor or person"' : ''} ${at}>${k === 'referrer' ? refList() : ''}`;
   el.outerHTML = html; const inp = document.getElementById('lv-in'); if (inp) { inp.focus(); if (inp.select) inp.select(); inp.addEventListener('blur', () => setTimeout(() => { if (document.getElementById('lv-in')) render(); }, 150)); inp.addEventListener('keydown', e => { if (e.key === 'Escape') render(); if (e.key === 'Enter') inp.blur(); }); } };
 CHG['lv.set'] = (v, d) => { const p = proj(d.id); if (!p) return; const k = d.k; v = String(v == null ? '' : v).trim();
-  if (k === 'value') p.estValue = Math.max(0, Number(v) || 0); else if (k === 'venue') p.venue = v; else if (k === 'budget') p.budget = v; else if (k === 'source') p.source = v;
+  if (k === 'value') p.estValue = Math.max(0, Number(v) || 0); else if (k === 'venue') p.venue = v; else if (k === 'budget') p.budget = v; else if (k === 'source') p.source = v; else if (k === 'referrer') { p.referrer = refClean(v); if (v && !isRef(p.source) && (!p.source || p.source === 'Other' || /^Imported from /.test(p.source))) p.source = S.settings.sources.find(isRef) || 'Referral'; }
   else if (k === 'date') { const old = p.eventDate; p.eventDate = v; if (old !== v) { (p.deliverables || []).forEach(x => { if (!x.done && x.days != null && v) x.due = addDays(v, x.days); }); log(p, 'edit', kw('Event date', 'Start date') + (v ? ' changed to ' + fmtD(v) : ' cleared')); } }
   else if (k.startsWith('f:')) { const f = czFields().find(x => 'f:' + x.id === k); if (!f) return; const o = f.on === 'contact' ? contactOf(p) : p; if (v === '') delete o[f.id]; else o[f.id] = f.type === 'number' ? Number(v) || 0 : v; }
   toast('Saved'); commit(); };
@@ -789,9 +798,10 @@ function lvValue(k, p, c) {
   if (k === 'services') { const svc = { photo: 'Photography', video: 'Videography', both: 'Photo + video' }[p.services] || ''; return esc([svc, p.type && p.type !== 'Wedding' ? p.type : ''].filter(Boolean).join(' · ')); }
   if (k === 'package') { const g = pkg(p.packageId); return g ? esc(g.name) + ' (' + money(g.price) + ')' : ''; }
   if (k === 'budget') return esc(p.budget || '');
-  if (k === 'created') return p.created ? esc(fmtD(dayOf(p.created))) + ' <span class="muted">(' + daysAgo(p.created) + ')</span>' : '';
+  if (k === 'created') return p.created && !leadDated(p) ? '<span class="muted">Not in the file</span>' : p.created ? esc(fmtD(dayOf(p.created))) + ' <span class="muted">(' + daysAgo(p.created) + ')</span>' : '';
   if (k === 'last') { const l = lastContact(p); return l ? esc(fmtD(dayOf(l))) + ' <span class="muted">(' + daysAgo(l) + ')</span>' : '<span class="muted">Not yet</span>'; }
   if (k === 'source') return esc(p.source || '');
+  if (k === 'referrer') return esc(p.referrer || '');
   if (k === 'owner' && !canReassign()) { const cur = personKey(p.ownerId); return cur ? `<span id="lead-owner">${esc(personName(cur))}</span>` : `<button type="button" class="btn sm" data-act="proj.claim" data-id="${p.id}" id="lead-owner">Make it mine</button>`; }
   if (k === 'owner') { const ppl = peopleNow(), cur = personKey(p.ownerId); return `<select class="inp" style="width:auto;padding:4px 8px" data-chg="proj.owner" data-id="${p.id}" id="lead-owner" aria-label="Owner"><option value="">No owner</option>${opts(ppl.map(x => [x.id, x.name]).concat(cur && !ppl.some(x => x.id === cur) ? [[cur, personName(cur)]] : []), cur)}</select>`; }
   if (k === 'pipeline') return `<select class="inp" style="width:auto;padding:4px 8px" data-chg="proj.pipe" data-id="${p.id}" aria-label="Pipeline">${opts(pipesNow().map(x => [x.id, x.name]), p.pipe || '')}</select>`;
@@ -845,7 +855,7 @@ PT.overview = (p, c, mm) => {
     ${show('notes') ? `<div class="card" id="lead-notes"><form data-form="proj.note" class="row note-form"><input type="hidden" name="id" value="${p.id}"><input class="inp grow" name="text" id="note-text" placeholder="Add a note, or what was said on a call" required maxlength="2000" aria-label="Note" autocomplete="off"><button class="btn primary" value="note">Save note</button><button class="btn" value="call">Log a call</button></form>
       ${(p.activity || []).length ? `<div class="list note-feed">${p.activity.slice(0, 8).map(a => `<div class="item"><span class="tag">${esc(a.type)}</span><div class="grow">${esc(a.text)}</div><span class="small muted nowrap">${esc(ago(a.ts))}</span></div>`).join('')}</div>${p.activity.length > 8 ? `<button class="btn sm ghost" data-act="tab" data-tab="tasks">All ${p.activity.length} in the history</button>` : ''}` : ''}</div>` : ''}
     <div class="card"><div class="card-head"><h2>${lvTitle(p)}</h2><div class="row"><button class="btn sm ghost" data-act="lead.view" id="lead-view">Customize view</button><button class="btn sm" data-act="proj.edit" data-id="${p.id}">Edit</button></div></div>
-      <div class="kvs" id="lead-kvs">${lv.fields.map(f => { const v = lvValue(f, p, c); return v || !lv.hideEmpty ? kv(esc(lvLabel(f)), lvCanEdit(f) ? `<button type="button" class="kv-edit" data-act="lv.edit" data-id="${p.id}" data-k="${esc(f)}" title="Press to change">${v || '<span class="muted">Not set</span>'}</button>` : (v || '<span class="muted">Not set</span>')) : ''; }).join('')}${Object.keys(p.tracking || {}).map(k => kv(esc(k), esc(p.tracking[k]))).join('')}</div>
+      <div class="kvs" id="lead-kvs">${lv.fields.filter(f => f !== 'referrer' || p.referrer || isRef(p.source)).map(f => { const v = lvValue(f, p, c); return v || !lv.hideEmpty ? kv(esc(lvLabel(f)), lvCanEdit(f) ? `<button type="button" class="kv-edit" data-act="lv.edit" data-id="${p.id}" data-k="${esc(f)}" title="Press to change">${v || '<span class="muted">Not set</span>'}</button>` : (v || '<span class="muted">Not set</span>')) : ''; }).join('')}${Object.keys(p.tracking || {}).map(k => kv(esc(k), esc(p.tracking[k]))).join('')}</div>
       ${p.notes ? `<div class="note" style="margin-top:12px;white-space:pre-wrap">${esc(p.notes)}</div>` : ''}</div>
   </div><div class="stack">
     ${show('client') ? `<div class="card"><div class="card-head"><h2>Contact</h2><button class="btn sm" data-act="contact.edit" data-id="${c.id}">Edit</button></div>
@@ -855,7 +865,7 @@ PT.overview = (p, c, mm) => {
     ${show('team') ? `<button class="btn ghost block" data-act="proj.extra" aria-expanded="${!!V.pMore}">${V.pMore ? 'Hide team and workflows' : 'Show team and workflows'}</button>` : ''}
     ${V.pMore && show('team') ? `<div class="card"><div class="card-head"><h2>Team</h2></div><div class="stack tight">${S.settings.team.map(t => `<label class="check"><input type="checkbox" data-chg="proj.team" data-id="${p.id}" data-tm="${t.id}" ${p.team.includes(t.id) ? 'checked' : ''}><span>${esc(t.name)} <span class="muted small">${esc(t.role)}</span></span></label>`).join('')}</div></div>
     <div class="card"><div class="card-head"><h2>Workflows</h2><button class="btn sm" data-act="proj.wf" data-id="${p.id}">Start a workflow</button></div>
-      ${runs.length ? runs.map(r => { const s = r.steps.find(x => x.status === 'pending' || x.status === 'approval'); return `<div class="stack tight" style="margin-bottom:10px"><div class="row between"><b>${esc(r.name)}</b>${pill(r.status === 'active' ? 'Running' : r.status === 'done' ? 'Finished' : 'Stopped', r.status === 'active' ? 'good' : '')}</div>${s && r.status === 'active' ? `<div class="small muted">Next: ${esc(stepText(s))}<br>${s.status === 'approval' ? 'Waiting for your approval' : s.dueAt ? 'Scheduled for ' + fmtDT(s.dueAt) : 'Waiting on the event date'}</div><div class="row">${s.status === 'approval' ? `<button class="btn sm primary" data-act="run.approve" data-id="${r.id}">Approve</button><button class="btn sm" data-act="run.skip" data-id="${r.id}">Skip</button>` : `<button class="btn sm" data-act="run.now" data-id="${r.id}">Run this step now</button>`}<button class="btn sm ghost" data-act="run.stop" data-id="${r.id}">Stop</button></div>` : ''}</div>`; }).join('') : '<p class="small muted">No workflows are running for this project.</p>'}</div>` : ''}
+      ${runs.length ? runs.map(r => { const s = r.steps.find(x => x.status === 'pending' || x.status === 'approval'); return `<div class="stack tight" style="margin-bottom:10px"><div class="row between"><b>${esc(r.name)}</b>${pill(r.status === 'active' ? 'Running' : r.status === 'done' ? 'Finished' : 'Stopped', r.status === 'active' ? 'good' : '')}</div>${s && r.status === 'active' ? `<div class="small muted">Next: ${esc(stepText(s))}<br>${s.status === 'approval' ? 'Waiting for your approval' : s.type !== 'until' && s.dueAt ? 'Scheduled for ' + fmtDT(s.dueAt) : esc(dueWhy(s))}</div><div class="row">${s.status === 'approval' ? `<button class="btn sm primary" data-act="run.approve" data-id="${r.id}">Approve</button><button class="btn sm" data-act="run.skip" data-id="${r.id}">Skip</button>` : `<button class="btn sm" data-act="run.now" data-id="${r.id}">${s.type === 'until' ? 'Stop waiting and go on' : 'Run this step now'}</button>`}<button class="btn sm ghost" data-act="run.stop" data-id="${r.id}">Stop</button></div>` : ''}</div>`; }).join('') : '<p class="small muted">No workflows are running for this project.</p>'}</div>` : ''}
   </div></div>`;
 };
 ACT['proj.extra'] = () => { V.pMore = !V.pMore; render(); };
@@ -865,12 +875,13 @@ ACT['note.new'] = d => { const p = proj(d.id); if (!p) return; openModal('Note a
 ACT['call.new'] = d => { const p = proj(d.id); if (!p) return; openModal('Call with ' + p.name, `<form data-form="proj.note"><input type="hidden" name="id" value="${p.id}">${area('What was said', 'text', '', { h: 110, id: 'call-new-text' })}<div class="row" style="margin-top:12px"><button class="btn primary" value="call">Log the call</button></div></form>`); };
 ACT['proj.edit'] = d => { const p = proj(d.id), has = k => leadViewNow().fields.includes(k) || (k === 'date' && !!p.eventDate); openModal(lvTitle(p), `<form data-form="proj.save" class="fgrid"><input type="hidden" name="id" value="${p.id}">
   ${fld('Name', 'name', p.name, { full: 1, req: 1 })}${has('value') || p.estValue ? fld('Value', 'estValue', p.estValue || '', { type: 'number', attrs: 'min="0" step="1" inputmode="decimal"', help: 'What this is worth if it closes. It makes no invoice.' }) : ''}${has('date') ? fld('Event date', 'eventDate', p.eventDate, { type: 'date' }) : ''}${has('venue') ? fld('Location', 'venue', p.venue) + fld('City', 'city', p.city) : ''}
-  ${has('services') ? sel('Type', 'type', Array.from(new Set(projTypes().concat(p.type || []))), p.type) + sel('Services', 'services', [['photo', 'Photography'], ['video', 'Videography'], ['both', 'Photo + video']], p.services) : ''}${has('source') ? sel('Lead source', 'source', Array.from(new Set(S.settings.sources.concat(p.source || []))), p.source) : ''}
+  ${has('services') ? sel('Type', 'type', Array.from(new Set(projTypes().concat(p.type || []))), p.type) + sel('Services', 'services', [['photo', 'Photography'], ['video', 'Videography'], ['both', 'Photo + video']], p.services) : ''}${has('source') ? sel('Lead source', 'source', srcList(p.source), p.source) + refFld(p.source, p.referrer) : ''}
   ${has('package') ? sel('Package', 'packageId', S.packages.map(k => [k.id, `${k.name} (${money(k.price)})`]), p.packageId, { blank: 'Not chosen' }) : ''}${has('budget') ? fld('Budget', 'budget', p.budget) : ''}${cfInputs('project', p)}
   ${area('Notes', 'notes', p.notes, { h: 80 })}<div class="full">${foot('Save')}</div></form>`); };
 FORM['proj.save'] = v => {
   const p = proj(v.id), oldDate = p.eventDate; cfSave('project', p, v); ['name', 'eventDate', 'venue', 'city', 'type', 'services', 'source', 'packageId', 'budget', 'notes'].forEach(k => { if (v[k] !== undefined) p[k] = v[k]; }); if (v.estValue !== undefined) p.estValue = Math.max(0, Number(v.estValue) || 0);   // a detail the view leaves out is not in the window, and is left as it is
   if (oldDate !== p.eventDate) { p.deliverables.forEach(d => { if (!d.done && d.days != null && p.eventDate) d.due = addDays(p.eventDate, d.days); }); log(p, 'edit', 'Event date changed to ' + fmtD(p.eventDate)); }
+  if (v.referrer !== undefined) p.referrer = refClean(v.referrer);
   closeModal(); toast('Saved'); commit();
 };
 CHG['proj.team'] = (on, d) => { const p = proj(d.id); p.team = on ? [...new Set([...p.team, d.tm])] : p.team.filter(x => x !== d.tm); commit(); };
@@ -884,7 +895,7 @@ function msgRow(m, withProject) {
   const p = proj(m.projectId);
   return `<div class="card mail-row" data-more style="padding:12px 14px"><div class="row between mail-head"><div class="grow"><b>${esc(m.subject)}</b><div class="small muted">${m.dir === 'in' ? 'From ' + esc(m.from) : 'To ' + esc(m.to || 'no address')} · ${esc(fmtDT(m.ts))}${m.auto ? ' · automated' : ''}${withProject && p ? ' · ' + esc(p.name) : ''}</div></div>${statusPill(m.dir === 'in' ? 'received' : m.status)}</div>
     <div class="mail-body" style="${m.dir === 'out' ? '' : 'white-space:pre-wrap;'}margin-top:8px;font-size:14px">${m.dir === 'out' ? emailHtml(m.body) : esc(m.body)}</div>${String(m.body || '').length > 160 ? '<button class="btn sm phone-only" data-act="ui.more" data-label="Read all">Read all</button>' : ''}${m.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(m.error)}</div>` : ''}
-    ${m.status === 'queued' || m.status === 'failed' ? `<div class="row" style="margin-top:8px"><button class="btn sm primary" data-act="msg.deliver" data-id="${m.id}">${S.settings.email.mode === 'log' ? 'Mark as logged' : 'Send now'}</button><button class="btn sm" data-act="msg.discard" data-id="${m.id}">Discard</button></div>` : ''}</div>`;
+    ${m.status === 'queued' || m.status === 'failed' ? `<div class="row" style="margin-top:8px">${m.draft ? `<button class="btn sm primary" data-act="ok.see" data-k="msg" data-id="${m.id}">Finish it</button>` : ''}<button class="btn sm${m.draft ? '' : ' primary'}" data-act="msg.deliver" data-id="${m.id}">${S.settings.email.mode === 'log' ? 'Mark as logged' : 'Send now'}</button><button class="btn sm" data-act="msg.discard" data-id="${m.id}">Discard</button></div>` : ''}</div>`;
 }
 PT.emails = p => {
   const c = contactOf(p), ms = S.messages.filter(m => m.projectId === p.id).sort((a, b) => b.ts.localeCompare(a.ts)), mode = S.settings.email.mode, gmail = mode === 'gmail' || mode === 'live';

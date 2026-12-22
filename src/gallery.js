@@ -1,6 +1,6 @@
 /* Galleries: photos and films delivered to a client on their own page.
-   The pictures live in the studio's own Cloudflare storage (an R2 bucket bound as GALLERY). Without that binding every
-   gallery address says storage is not switched on, and the rest of the CRM is unaffected.
+   The pictures live in the studio's own Cloudflare storage (an R2 bucket bound as GALLERY). Without that binding, small
+   copies are kept in the studio's own database instead (smallStore), so galleries work for everyone from the start.
    A gallery page has no login. Its link is the key, with an optional password on top. A link opens that one gallery and
    nothing else: no client record, price or message is ever sent to it. */
 import crypto from 'node:crypto';
@@ -10,6 +10,7 @@ const SQL = [
   `create table if not exists gallery_items(id text primary key, gallery_id text not null, studio_id text not null, sec text not null default '', name text not null, kind text not null default 'photo', w integer not null default 0, h integer not null default 0, size integer not null default 0, crc integer not null default 0, fav integer not null default 0, dl integer not null default 0, pos integer not null default 0, ready integer not null default 0, created_at text not null)`,
   `create index if not exists gallery_items_g on gallery_items(gallery_id, pos)`
 ];
+import { siteHtml, galleryParts } from './site.js';
 export const GALLERY_SQL = SQL;
 // Added in 2.20.0: how a gallery looks, asking visitors for an email, each visitor's own favorite lists, and web-size downloads.
 export const GALLERY_SQL2 = [
@@ -24,7 +25,7 @@ export const GALLERY_SQL2 = [
 const cut = (v, n) => String(v == null ? '' : v).replace(/[\x00-\x1f]+/g, ' ').trim().slice(0, n);
 const fileName = s => cut(s, 140).replace(/["\\/<>:|?*]+/g, ' ').replace(/\s+/g, ' ').trim() || 'file';
 const idOk = s => /^[a-z0-9]{6,30}$/.test(String(s || ''));
-const VERS = { t: 't', m: 'm', o: 'o' };
+const VERS = { t: 't', m: 'm', o: 'o' }, STILLS = 6; for (let n = 1; n <= STILLS; n++) VERS['s' + n] = 's' + n;   // s1 to s6: frames taken from a film, for a design to show
 // Added in 2.23.0: a PIN for downloads, albums to approve (with notes per page), and music for the slideshow.
 export const GALLERY_SQL3 = [
   `alter table galleries add column pin_hash text not null default ''`,
@@ -41,16 +42,45 @@ export const GALLERY_SQL5 = [`alter table gallery_items add column title text no
 const MAX_FILE = 95e6;          // one upload request; Cloudflare's own limit is 100 MB on the free plan
 const DL = ['off', 'full', 'web'];   // what a client may download: nothing, the originals, or screen-size copies of photos
 const DESIGN = { layout: ['rows', 'grid', 'columns'], cover: ['full', 'split', 'none'], font: ['sans', 'serif'], tone: ['auto', 'light', 'dark'] };
-const design = v => { let d = {}; try { d = typeof v === 'string' ? JSON.parse(v || '{}') : v || {}; } catch (e) { d = {}; } const out = {}; Object.keys(DESIGN).forEach(k => { out[k] = DESIGN[k].includes(d[k]) ? d[k] : DESIGN[k][0]; }); out.watermark = cut(d.watermark, 40); out.sell = d.sell === true; out.main = idOk(d.main) ? d.main : ''; return out; };
+const design = v => { let d = {}; try { d = typeof v === 'string' ? JSON.parse(v || '{}') : v || {}; } catch (e) { d = {}; } const out = {}; Object.keys(DESIGN).forEach(k => { out[k] = DESIGN[k].includes(d[k]) ? d[k] : DESIGN[k][0]; }); out.watermark = cut(d.watermark, 40); out.sell = d.sell === true; out.main = idOk(d.main) ? d.main : ''; out.page = /^[\w-]{1,40}$/.test(d.page || '') ? d.page : ''; return out; };
 const lockedFilm = r => r.kind === 'video' && r.price > 0 && !r.paid;   // a film the client has to pay for before it plays or downloads
 const AUDIO = ['audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/x-m4a'], approval = v => { try { const a = JSON.parse(v || 'null'); return a && a.at ? { name: cut(a.name, 80), at: String(a.at) } : null; } catch (e) { return null; } };
 const emailOk = e => /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(e);
 const ids = v => { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a.filter(idOk).slice(0, 5000) : []; } catch (e) { return []; } };
 const MAX_ITEMS = 5000;
+/* Galleries work from the first day, with nothing to switch on: small pictures fit in the database every copy already has. Films, originals and
+   large galleries need Cloudflare's own file storage (R2), which the owner can add later. This gives the database the same few commands R2 has,
+   so the rest of this file does not know the difference. With R2 on, new files go there and what is already in the database is still served. */
+export const GALLERY_SQL6 = ["create table if not exists gallery_blobs(k text not null, n integer not null, type text not null default '', size integer not null default 0, data blob not null, primary key(k, n))"];
+export const SMALL_MAX = 200e6, SMALL_FILE = 8e6; const CHUNK = 9e5;   // a free database holds 500 MB, and the CRM itself needs room in it
+export function smallStore({ q, HttpError }) {
+  const more = 'Add more space on the Galleries page: it takes three steps and the first 10 GB is free.';
+  const count = by => q("insert into meta(key, val) values('gal_small', $1) on conflict (key) do update set val = cast(max(0, cast(val as integer) + cast($1 as integer)) as text)", [String(by)]), used = async () => Number(((await q("select val from meta where key='gal_small'"))[0] || {}).val) || 0;
+  const drop = async k => { const was = Number(((await q('select size from gallery_blobs where k=$1 and n=0', [k]))[0] || {}).size) || 0; if (!was) return; await q('delete from gallery_blobs where k=$1', [k]); await count(-was); };
+  return { used,
+    async put(k, body, o) {
+      const buf = Buffer.from(await new Response(body).arrayBuffer()); if (buf.length > SMALL_FILE) throw new HttpError(413, `That file is over ${SMALL_FILE / 1e6} MB, too big for the space that comes with Elevate. ${more}`);
+      await drop(k); if (await used() + buf.length > SMALL_MAX) throw new HttpError(400, `The ${SMALL_MAX / 1e6} MB that comes with Elevate is full. ${more}`);
+      const type = String(((o || {}).httpMetadata || {}).contentType || ''); for (let n = 0, at = 0; at < buf.length; n++, at += CHUNK) await q('insert into gallery_blobs(k, n, type, size, data) values($1,$2,$3,$4,$5)', [k, n, type, buf.length, buf.subarray(at, at + CHUNK)]);
+      await count(buf.length); return { size: buf.length };
+    },
+    async get(k, o) {
+      // A photo kept at one size only answers for its original too.
+      const find = x => q('select type, data from gallery_blobs where k=$1 order by n', [x]); let rows = await find(k); if (!rows.length && /\/o$/.test(k)) rows = await find(k.replace(/\/o$/, '/m')); if (!rows.length) return null;
+      let bytes = Buffer.concat(rows.map(r => Buffer.from(r.data instanceof ArrayBuffer ? new Uint8Array(r.data) : r.data))), range; const size = bytes.length, h = o && o.range && o.range.get ? o.range.get('range') : '', m = /^bytes=(\d*)-(\d*)$/.exec(h || '');
+      if (m && (m[1] || m[2])) { const a = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2])), b = m[1] && m[2] ? Math.min(size - 1, Number(m[2])) : size - 1; if (a <= b) { range = { offset: a, length: b - a + 1 }; bytes = bytes.subarray(a, b + 1); } }
+      return { size, range, httpMetadata: { contentType: rows[0].type }, body: new Response(bytes).body };
+    },
+    async delete(ks) { for (const k of [].concat(ks)) await drop(k); },
+    createMultipartUpload() { throw new HttpError(413, `Films and big files need more space than comes with Elevate. ${more}`); }, resumeMultipartUpload() { return { uploadPart() { throw new HttpError(400, more); }, complete() { throw new HttpError(400, more); }, abort: async () => { } }; } };
+}
+export function bothStores(big, small) {
+  return { put: (k, b, o) => big.put(k, b, o), get: async (k, o) => (await big.get(k, o)) || small.get(k, o), delete: async ks => { await big.delete(ks); if (await small.used()) await small.delete(ks); }, createMultipartUpload: (k, o) => big.createMultipartUpload(k, o), resumeMultipartUpload: (k, u) => big.resumeMultipartUpload(k, u) };
+}
 
 export function mountGalleries(app, d) {
-  const { q, auth, staff, sameSite, limit, wrap, HttpError, baseUrl, page, rid, bucket, tokenOk, studioOfToken, projectOk, studioFace, sendLink, selection, proofed, shop } = d;
-  const need = () => { const b = bucket(); if (!b) throw new HttpError(400, 'Photo storage is not switched on yet. Ask your Claude to "turn on galleries".'); return b; };
+  const { q, auth, staff, sameSite, limit, wrap, HttpError, baseUrl, page, rid, bucket, tokenOk, studioOfToken, projectOk, studioFace, galleryPage, sendLink, selection, proofed, shop } = d;
+  const need = () => { const b = bucket(); if (!b) throw new HttpError(400, 'Photo storage is not ready.'); return b; };
   const now = () => new Date().toISOString();
   const key = (sid, gid, item, v) => `${sid}/${gid}/${item}/${v}`;
   const passHash = (sid, gid, pw) => crypto.createHash('sha256').update(sid + '|' + gid + '|' + pw).digest('hex');
@@ -63,7 +93,7 @@ export function mountGalleries(app, d) {
   const mine = async (req, id) => { const g = (await q('select * from galleries where id=$1 and studio_id=$2', [String(id || ''), req.user.studio_id]))[0], see = g && d.seeSet ? await d.seeSet(req) : null; if (!g || (see && !see.has(g.project_id))) throw new HttpError(404, 'That gallery was not found.'); return g; };
   const stats = async gid => (await q('select count(*) as n, coalesce(sum(size),0) as bytes, coalesce(sum(fav),0) as favs, coalesce(sum(dl),0) as dls from gallery_items where gallery_id=$1 and ready=1', [gid]))[0] || {};
   const outG = async (g, base) => { const s = await stats(g.id), ls = await q('select items, sent_at from gallery_lists where gallery_id=$1', [g.id]); s.favs = new Set(ls.flatMap(l => ids(l.items))).size; s.sent = ls.filter(l => l.sent_at).length; s.people = Number(((await q('select count(*) as n from gallery_visitors where gallery_id=$1', [g.id]))[0] || {}).n) || 0; s.notes = Number(((await q('select count(*) as n from gallery_notes where gallery_id=$1', [g.id]))[0] || {}).n) || 0; return { id: g.id, projectId: g.project_id, name: g.name, url: `${await home(g.studio_id, base)}/g/${g.token}`, pin: !!g.pin_hash, proof: !!g.proof, approved: approval(g.approved), music: !!g.music, notes: s.notes, password: !!g.pass_hash, expires: g.expires, downloads: DL[g.downloads] || 'off', design: design(g.design), askEmail: !!g.ask_email, sent: s.sent, people: s.people, live: !!g.live, cover: g.cover, sections: sections(g), views: g.views, lastView: g.last_view, count: Number(s.n) || 0, bytes: Number(s.bytes) || 0, favs: Number(s.favs) || 0, dls: Number(s.dls) || 0 }; };
-  const outI = r => ({ id: r.id, pos: r.pos, sec: r.sec, name: r.name, kind: r.kind, w: r.w, h: r.h, size: r.size, dl: r.dl, title: r.title || '', price: (r.price || 0) / 100, paid: !!r.paid });
+  const outI = r => ({ id: r.id, pos: r.pos, sec: r.sec, name: r.name, kind: r.kind, w: r.w, h: r.h, size: r.size, dl: r.dl, title: r.title || '', price: (r.price || 0) / 100, paid: !!r.paid, stills: Number(r.stills) || 0 });
   // A payment for a film is recorded on the order. The film itself is marked paid the next time the gallery is opened, so it stays open for everyone with the link.
   const syncPaid = async (g, rows) => { if (!rows.some(lockedFilm)) return; const got = await shop.films(g.studio_id, { galleryId: g.id }).catch(() => []); for (const r of rows) if (lockedFilm(r) && got.includes(r.id)) { await q('update gallery_items set paid=1 where id=$1 and gallery_id=$2', [r.id, g.id]); r.paid = 1; } };
 
@@ -71,7 +101,7 @@ export function mountGalleries(app, d) {
   app.get('/api/galleries', auth, staff, wrap(async (req, res) => {
     const pid = cut(req.query.project, 60), see = d.seeSet ? await d.seeSet(req) : null, rows = (await q(`select * from galleries where studio_id=$1${pid ? ' and project_id=$2' : ''} order by created_at desc`, pid ? [req.user.studio_id, pid] : [req.user.studio_id])).filter(g => !see || see.has(g.project_id));
     const used = Number(((await q('select coalesce(sum(size),0) as n from gallery_items where studio_id=$1 and ready=1', [req.user.studio_id]))[0] || {}).n) || 0;
-    res.json({ storage: !!bucket(), used, galleries: await Promise.all(rows.map(g => outG(g, baseUrl(req)))) });
+    res.json({ storage: true, small: d.big() ? null : { used: await bucket().used(), max: SMALL_MAX, file: SMALL_FILE }, used, galleries: await Promise.all(rows.map(g => outG(g, baseUrl(req)))) });
   }));
   app.post('/api/galleries', auth, staff, sameSite, wrap(async (req, res) => {
     need(); const b = req.body || {}, pid = cut(b.projectId, 60), name = cut(b.name, 120); if (!pid || name.length < 2) throw new HttpError(400, 'Give the gallery a name.');
@@ -110,6 +140,7 @@ export function mountGalleries(app, d) {
     const g = await mine(req, req.params.id), b = req.body || {}, it = (await q('select * from gallery_items where id=$1 and gallery_id=$2', [String(req.params.item), g.id]))[0]; if (!it) throw new HttpError(404, 'That file was not found.'); const set = {};
     if (typeof b.title === 'string') set.title = cut(b.title, 80);
     if (b.price != null) { const c = Math.round(Number(b.price) * 100); if (!(c >= 0 && c <= 5e6)) throw new HttpError(400, 'A price is between 0 and 50,000.'); if (it.kind !== 'video' && c) throw new HttpError(400, 'Only a film can have a price to unlock.'); set.price = c; if (!c) set.paid = 0; }
+    if (b.stills != null && it.kind === 'video') set.stills = Math.max(0, Math.min(STILLS, Math.round(Number(b.stills) || 0)));
     if (typeof b.paid === 'boolean') set.paid = b.paid ? 1 : 0;
     if (b.w != null && b.h != null) { set.w = Math.max(0, Math.min(60000, Math.round(Number(b.w) || 0))); set.h = Math.max(0, Math.min(60000, Math.round(Number(b.h) || 0))); }
     const ks = Object.keys(set); if (ks.length) await q(`update gallery_items set ${ks.map((k, i) => `${k}=$${i + 1}`).join(', ')} where id=$${ks.length + 1}`, ks.map(k => set[k]).concat([it.id]));
@@ -134,11 +165,11 @@ export function mountGalleries(app, d) {
   app.delete('/api/galleries/:id/items/:item/parts', auth, staff, sameSite, wrap(async (req, res) => { const { b, k } = await part(req); await b.resumeMultipartUpload(k, upId(req)).abort().catch(() => { }); res.json({ ok: true }); }));
   app.post('/api/galleries/:id/items/:item/:v', auth, staff, sameSite, wrap(async (req, res) => {
     const b = need(), g = await mine(req, req.params.id), v = VERS[req.params.v], it = (await q('select * from gallery_items where id=$1 and gallery_id=$2', [String(req.params.item), g.id]))[0];
-    if (!v || !it) throw new HttpError(404, 'That file was not found.');
-    const len = Number(req.get('content-length') || 0); if (!len || !req.raw.body) throw new HttpError(400, 'Nothing was sent.'); if (len > MAX_FILE) throw new HttpError(413, 'One file can be up to 95 MB for now.');
+    if (!v || !it || (v[0] === 's' && it.kind !== 'video')) throw new HttpError(404, 'That file was not found.');
+    const len = Number(req.get('content-length') || 0); if (!len || !req.raw.body) throw new HttpError(400, 'Nothing was sent.'); if (len > MAX_FILE || (v[0] === 's' && len > 3e6)) throw new HttpError(413, 'One file can be up to 95 MB for now.');
     const type = v === 'o' ? (/^(image|video)\/[\w.+-]{1,40}$/.test(req.get('content-type') || '') ? req.get('content-type') : 'application/octet-stream') : 'image/jpeg';
     const put = await b.put(key(g.studio_id, g.id, it.id, v), req.raw.body, { httpMetadata: { contentType: type } });
-    if (v === 'o') await q('update gallery_items set size=$1, ready=1 where id=$2', [put.size, it.id]);
+    if (v === 'o' || (v === 'm' && req.query.only === '1')) await q('update gallery_items set size=$1, ready=1 where id=$2', [put.size, it.id]);   // only=1: this one copy is all there is of the photo
     res.json({ ok: true, size: put.size });
   }));
   // Music for the slideshow: one sound file per gallery, kept beside its pictures.
@@ -149,7 +180,7 @@ export function mountGalleries(app, d) {
   app.delete('/api/galleries/:id/music', auth, staff, sameSite, wrap(async (req, res) => { const b = need(), g = await mine(req, req.params.id); await b.delete(key(g.studio_id, g.id, 'music', 'o')); await q("update galleries set music='' where id=$1", [g.id]); res.json(await outG(await mine(req, g.id), baseUrl(req))); }));
   // An album to approve: a new round clears the notes and the approval, after the studio has swapped in new pages.
   app.post('/api/galleries/:id/round', auth, staff, sameSite, wrap(async (req, res) => { const g = await mine(req, req.params.id); await q('delete from gallery_notes where gallery_id=$1', [g.id]); await q("update galleries set approved='' where id=$1", [g.id]); res.json(await outG(await mine(req, g.id), baseUrl(req))); }));
-  const dropItem = async (b, g, id) => { await b.delete(['t', 'm', 'o'].map(v => key(g.studio_id, g.id, id, v))); await q('delete from gallery_items where id=$1 and gallery_id=$2', [id, g.id]); };
+  const dropItem = async (b, g, id) => { await b.delete(Object.keys(VERS).map(v => key(g.studio_id, g.id, id, v))); await q('delete from gallery_items where id=$1 and gallery_id=$2', [id, g.id]); };
   app.delete('/api/galleries/:id/items/:item', auth, staff, sameSite, wrap(async (req, res) => { const b = need(), g = await mine(req, req.params.id); await dropItem(b, g, String(req.params.item)); if (g.cover === req.params.item) await q("update galleries set cover='' where id=$1", [g.id]); res.json({ ok: true }); }));
   app.delete('/api/galleries/:id', auth, staff, sameSite, wrap(async (req, res) => {
     const b = need(), g = await mine(req, req.params.id), items = await q('select id from gallery_items where gallery_id=$1', [g.id]);
@@ -158,7 +189,7 @@ export function mountGalleries(app, d) {
   }));
   // The studio looking at its own pictures while it builds a gallery.
   // The studio sees thumbnails and screen-size copies. A film's original is also served to the studio, so its thumbnail can be made from it.
-  app.get('/api/galleries/:id/i/:item/:v', auth, staff, wrap(async (req, res) => { const g = await mine(req, req.params.id), id = String(req.params.item), film = req.params.v === 'o' && ((await q('select kind from gallery_items where id=$1 and gallery_id=$2', [id, g.id]))[0] || {}).kind === 'video'; await serve(req, res, g, id, film ? 'o' : VERS[req.params.v] === 't' ? 't' : 'm', false); }));
+  app.get('/api/galleries/:id/i/:item/:v', auth, staff, wrap(async (req, res) => { const g = await mine(req, req.params.id), id = String(req.params.item), film = req.params.v === 'o' && ((await q('select kind from gallery_items where id=$1 and gallery_id=$2', [id, g.id]))[0] || {}).kind === 'video'; await serve(req, res, g, id, film ? 'o' : ['t', 'm'].concat(Array.from({ length: STILLS }, (x, i) => 's' + (i + 1))).includes(VERS[req.params.v]) ? VERS[req.params.v] : 'm', false); }));
   // Who has visited (when the gallery asks for an email) and the favorite lists each person has made or sent in.
   app.get('/api/galleries/:id/people', auth, staff, wrap(async (req, res) => {
     const g = await mine(req, req.params.id), vs = await q('select email, name, created_at from gallery_visitors where gallery_id=$1 order by created_at desc limit 2000', [g.id]), names = Object.fromEntries(vs.map(v => [v.email, v.name]));
@@ -196,11 +227,14 @@ export function mountGalleries(app, d) {
     if (!okKey) { delete st.store; return res.json({ studio: st, locked: true, name: g.name }); }
     if (req.query.seen === '1') await q('update galleries set views=views+1, last_view=$1 where id=$2', [now(), g.id]);
     const rows = await q('select * from gallery_items where gallery_id=$1 and ready=1 order by pos, created_at', [g.id]); await syncPaid(g, rows);
-    const items = rows.map(r => Object.assign({ id: r.id, sec: r.sec, name: r.name, kind: r.kind, w: r.w, h: r.h, size: r.kind === 'photo' ? 0 : r.size }, r.title ? { title: r.title } : {}, lockedFilm(r) ? { locked: true, cents: r.price, size: 0 } : {}));
+    const items = rows.map(r => Object.assign({ id: r.id, sec: r.sec, name: r.name, kind: r.kind, w: r.w, h: r.h, size: r.kind === 'photo' ? 0 : r.size }, r.title ? { title: r.title } : {}, r.stills >= 3 && !lockedFilm(r) ? { later: 1 } : {}, lockedFilm(r) ? { locked: true, cents: r.price, size: 0 } : {}));
     const names = g.proof ? Object.fromEntries((await q('select email, name from gallery_visitors where gallery_id=$1', [g.id])).map(v => [v.email, v.name])) : {};
     const notes = g.proof ? (await q('select * from gallery_notes where gallery_id=$1 order by created_at', [g.id])).map(n => ({ item: n.item_id, who: names[n.email] || 'A guest', text: n.text, at: n.created_at, t: Number(n.t) >= 0 ? Number(n.t) : -1 })) : [];   // names only; never an email address
     const store = design(g.design).sell && !g.proof ? st.store || null : null; delete st.store;
-    res.json({ studio: st, store, name: g.name, cover: g.cover, sections: sections(g), downloads: DL[g.downloads] || 'off', design: design(g.design), askEmail: !!g.ask_email, pin: !!g.pin_hash, music: !!g.music, proof: !!g.proof, approved: approval(g.approved), notes, expires: g.expires, items });
+    // A gallery with a design of its own: the finished page, drawn round this gallery's photos. A design that cannot be drawn falls back to the standard page.
+    let page = null; const dz = design(g.design); if (dz.page) try { const pg = await galleryPage(g.studio_id, { design: dz.page, projectId: g.project_id }), k = req.query.k ? '?k=' + encodeURIComponent(String(req.query.k).slice(0, 80)) : '', at = (i, v) => ({ id: i.id, url: `/api/public/gallery/${encodeURIComponent(req.params.token)}/i/${i.id}/${v}${k}`, w: i.w, h: i.h }), G = galleryParts(rows.map(r => ({ id: r.id, kind: r.kind, w: r.w, h: r.h, title: r.title || r.name.replace(/\.[^.]+$/, ''), stills: r.stills, locked: lockedFilm(r) })), g.cover, dz.main, at);
+      if (pg) page = siteHtml({ site: pg.site, name: st.name, fonts: pg.fonts }, baseUrl(req) + '/', { gallery: Object.assign(G, { live: true, words: Object.assign({}, pg.words, { name: g.name }, G.words) }) }); } catch (e) { console.error('gallery design', e); }
+    res.json({ page, studio: st, store, name: g.name, cover: g.cover, sections: sections(g), downloads: DL[g.downloads] || 'off', design: design(g.design), askEmail: !!g.ask_email, pin: !!g.pin_hash, music: !!g.music, proof: !!g.proof, approved: approval(g.approved), notes, expires: g.expires, items });
   }));
   app.post('/api/public/gallery/:token/unlock', limit('gunlock', 12, 6e5), wrap(async (req, res) => {
     const { g } = await open(req, false), pw = String((req.body || {}).password || '').slice(0, 100);
@@ -209,6 +243,7 @@ export function mountGalleries(app, d) {
   app.get('/api/public/gallery/:token/i/:item/:v', limit('gimg', 3000, 6e4), wrap(async (req, res) => {
     const { g } = await open(req, true), v = VERS[req.params.v], id = String(req.params.item); if (!v) throw new HttpError(404, 'Not found.');
     const row = (await q('select id, kind, price, paid from gallery_items where id=$1 and gallery_id=$2', [id, g.id]))[0] || {}, kind = row.kind, mode = DL[g.downloads] || 'off', dl = req.query.dl === '1';
+    if (v[0] === 's' && lockedFilm(row)) throw new HttpError(403, 'This film is locked.');
     if (v === 'o' && lockedFilm(row)) { await syncPaid(g, [row]); if (lockedFilm(row)) throw new HttpError(403, 'This film is locked.'); }
     const film = v === 'o' && req.query.play === '1' && kind === 'video';   // a film plays from its original
     // Someone who bought this photo (or every photo) as a digital download gets its original with their order's link, whatever the gallery's download setting.
