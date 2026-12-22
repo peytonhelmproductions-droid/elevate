@@ -108,7 +108,8 @@ that way.
 | Form results (opened, started, each question, sent) | `fbStatsHTML` in `public/js/formbuilder.js`; the counting is `mark` in `public/js/form-page.js` and `form_stats`, `/api/public/form/:token/seen`, `/api/formstats` in `src/worker.js` |
 | Numbers overview (rates and ad costs) | `VIEWS.numbers` in `public/js/views-c.js`; the figures are `salesStats` in `public/js/views-a.js` and `adsRows` |
 | An event type's own booking rules (hours, notice, days ahead, most per day, free time before or after) and events that are not sales calls | `typeNotice`, `typeMaxDays`, `typeWins`, `salesAppt`, `slotsHost` and `bookAppt` in `public/js/engine.js`; the fields are in `etModal` and `etRead` in `public/js/scheduler.js` |
-| The website builder's free canvas (boxes placed by hand, with a computer layout and a phone layout) | drawn by `free` in `draw` in `src/site.js` and the `.free`, `.fe` rules in `public/css/site.css`; picked, moved, resized and typed on by `sbFreeWire`, `sbFreePanel` and `ACT['free.*']` in `public/js/extra.js` |
+| The website editor (sections, pieces placed by hand, layers, site design, header and footer, taking a ready-made section apart) | the screen is `public/js/canvas.js`; pages, templates, publishing and undo are the "website" part of `public/js/extra.js`; a canvas is drawn by `src/canvas.js` (every number clamped, every word escaped, colors and links checked) with the `.free`, `.fe` rules in `public/css/site.css`; motion on the live page is `public/js/site.js`. Pasted code is only ever served by `/s/<studio>/embed/<id>` in the locked box, never inside the CRM |
+| The email list: who joins, sequences, campaigns, big sends through Resend | `listJoin`, `seqStart`, `formToList` in `public/js/engine.js`; `campaignBatch`, `campaignAgain` in `src/ctx-extra.js`; `deliverCampaigns`, `resendBatch` in `src/worker.js`; the screens are in `public/js/extra.js` |
 | Forms list and the form builder | `public/js/formbuilder.js` |
 | Sending people to different pages after a form, by their answers | `fbGoBody` in `public/js/formbuilder.js` (the screen), `formGoesTo` and `formGoesNote` in `src/ctx-extra.js` (the rule), `onDone` in `public/js/form-page.js` (the wait) |
 | Import from another CRM (spreadsheets and migration files) | `public/js/import.js` |
@@ -126,6 +127,9 @@ that way.
 | Hosted-only settings (payments, email, team, brands) | `public/js/hosted.js` |
 | Texts, Email list and campaigns, Team hub, the day-of page card, bringing in a contract | `public/js/extra.js` (screens); `src/ctx-extra.js` and `src/worker.js` (rules and sending) |
 | The pages for a new team member, the list sign-up and a vendor | `public/join.html`, `public/subscribe.html`, `public/vendor.html` and their scripts in `public/js/` |
+| What Elevate does by itself: levels, pause, the log, timelines from answers, proposals from workflows, places and distance, first replies, leads from email | `public/js/auto.js` (rules, browser and server), `public/js/autoui.js` (screens), `findPlaces`, `aiReplies` and `pullMail` in `src/worker.js` |
+| Set up from my website, and Match my website | `src/brand.js` (reading), `/api/brand/setup` in `src/worker.js`, `sw.*` in `public/js/autoui.js` |
+| Google tag and Meta Pixel | `pubTags` in `src/ctx-extra.js`, `count` in `form-page.js` and `embed.js`, `embed/_count` in `src/site.js`. They are picture requests on purpose: never load Google's or Meta's own code on a page that shares an address with the CRM |
 | Status page, backups and restore, 2-step sign-in screens | `public/js/status.js` (screens); "updates, backups and status" and "signing in" in `src/worker.js` |
 | Proposal builder (blocks, design, templates) and how a designed proposal is drawn | `public/js/proposalbuilder.js`; the client's steps are `proposalFlow` in `public/js/portal.js`; uploaded photos are the `assets` table in `src/worker.js` |
 | Integrations page; Claude, Composio (apps, ready-made connections), Gmail shortcut, Meta, Calendly, calendar, texting | `public/js/connections.js` (the page, one closed row each), `hostedConnect` in `public/js/hosted.js` (the forms), "connections" and "workflow steps that reach outside" in `src/worker.js`, `externalBooking` and `addRecording` in `public/js/engine.js` |
@@ -167,6 +171,8 @@ that way.
   so a change made at the same moment by a client, an automation or another person is kept too. All the lists
   changed by one request are saved together or not at all (`commitDocs`); if something else got there first, the
   request simply runs again on fresh data. Keep it that way: never write to `docs` outside `commitDocs`.
+- Anything Elevate does by itself calls `autoLog(project, what, why)`, checks `autoPaused()` first, and, when it reaches a client,
+  goes through `stepAsks` or `sendEmail` with `hold` or `ask`, so the owner's level and the pause switch always count.
 - An email is claimed in the `sent` table before it goes out (`sendOnce`), so a request that runs again never sends
   it twice. Send client email only through the message queue, not by calling `sendOne` yourself.
 - Database changes in a new version go at the end of `MIGRATIONS` in `src/worker.js`. Never edit an old entry.
