@@ -11,6 +11,8 @@ const SQL = [
   `create index if not exists gallery_items_g on gallery_items(gallery_id, pos)`
 ];
 import { siteHtml, galleryParts } from './site.js';
+import { mountBlog } from './blog.js';
+import { mountSocial, SOCIAL_BOX } from './social.js';
 export const GALLERY_SQL = SQL;
 // Added in 2.20.0: how a gallery looks, asking visitors for an email, each visitor's own favorite lists, and web-size downloads.
 export const GALLERY_SQL2 = [
@@ -99,9 +101,10 @@ export function mountGalleries(app, d) {
 
   /* ---------- the studio's side ---------- */
   app.get('/api/galleries', auth, staff, wrap(async (req, res) => {
-    const pid = cut(req.query.project, 60), see = d.seeSet ? await d.seeSet(req) : null, rows = (await q(`select * from galleries where studio_id=$1${pid ? ' and project_id=$2' : ''} order by created_at desc`, pid ? [req.user.studio_id, pid] : [req.user.studio_id])).filter(g => !see || see.has(g.project_id));
+    const pid = cut(req.query.project, 60), see = d.seeSet ? await d.seeSet(req) : null, rows = (await q(`select * from galleries where studio_id=$1${pid ? ' and project_id=$2' : ''} order by created_at desc`, pid ? [req.user.studio_id, pid] : [req.user.studio_id])).filter(g => g.project_id !== SOCIAL_BOX && (!see || see.has(g.project_id)));
     const used = Number(((await q('select coalesce(sum(size),0) as n from gallery_items where studio_id=$1 and ready=1', [req.user.studio_id]))[0] || {}).n) || 0;
-    res.json({ storage: true, small: d.big() ? null : { used: await bucket().used(), max: SMALL_MAX, file: SMALL_FILE }, used, galleries: await Promise.all(rows.map(g => outG(g, baseUrl(req)))) });
+    const none = rows.filter(g => !g.cover), first = none.length ? new Map((await q("select gallery_id, min(id) as id from gallery_items where studio_id=$1 and kind='photo' and ready=1 group by gallery_id", [req.user.studio_id])).map(r => [r.gallery_id, r.id])) : new Map();   // a gallery with no cover chosen shows one of its photos
+    res.json({ storage: true, small: d.big() ? null : { used: await bucket().used(), max: SMALL_MAX, file: SMALL_FILE }, used, galleries: await Promise.all(rows.map(async g => Object.assign(await outG(g, baseUrl(req)), { first: g.cover || first.get(g.id) || '' }))) });
   }));
   app.post('/api/galleries', auth, staff, sameSite, wrap(async (req, res) => {
     need(); const b = req.body || {}, pid = cut(b.projectId, 60), name = cut(b.name, 120); if (!pid || name.length < 2) throw new HttpError(400, 'Give the gallery a name.');
@@ -126,7 +129,7 @@ export function mountGalleries(app, d) {
     const ks = Object.keys(set); if (ks.length) await q(`update galleries set ${ks.map((k, i) => `${k}=$${i + 1}`).join(', ')} where id=$${ks.length + 1}`, ks.map(k => set[k]).concat([g.id]));
     res.json(await outG(await mine(req, g.id), baseUrl(req)));
   }));
-  app.get('/api/galleries/:id/items', auth, staff, wrap(async (req, res) => { const g = await mine(req, req.params.id); res.json({ items: (await q('select * from gallery_items where gallery_id=$1 and ready=1 order by pos, created_at', [g.id])).map(outI) }); }));
+  app.get('/api/galleries/:id/items', auth, staff, wrap(async (req, res) => { const g = await mine(req, req.params.id); res.json({ items: (await q('select * from gallery_items where gallery_id=$1 and ready=1 order by pos, created_at', [g.id])).map(r => Object.assign(outI(r), { fav: Number(r.fav) || 0 })) }); }));
   // One picture or film: its details first, then its three sizes one request each (small, screen, original).
   app.post('/api/galleries/:id/items', auth, staff, sameSite, wrap(async (req, res) => {
     need(); const g = await mine(req, req.params.id), b = req.body || {}, n = Number(((await q('select count(*) as n from gallery_items where gallery_id=$1', [g.id]))[0] || {}).n) || 0;
@@ -185,7 +188,7 @@ export function mountGalleries(app, d) {
   app.delete('/api/galleries/:id', auth, staff, sameSite, wrap(async (req, res) => {
     const b = need(), g = await mine(req, req.params.id), items = await q('select id from gallery_items where gallery_id=$1', [g.id]);
     for (let i = 0; i < items.length; i += 300) await b.delete(items.slice(i, i + 300).flatMap(x => ['t', 'm', 'o'].map(v => key(g.studio_id, g.id, x.id, v))));
-    await b.delete(key(g.studio_id, g.id, 'music', 'o')); await q('delete from gallery_notes where gallery_id=$1', [g.id]); await q('delete from gallery_carts where gallery_id=$1', [g.id]); await q('delete from gallery_items where gallery_id=$1', [g.id]); await q('delete from gallery_lists where gallery_id=$1', [g.id]); await q('delete from gallery_visitors where gallery_id=$1', [g.id]); await q('delete from galleries where id=$1', [g.id]); res.json({ ok: true });
+    await b.delete(key(g.studio_id, g.id, 'music', 'o')); await q('delete from gallery_posts where gallery_id=$1', [g.id]); await q('delete from gallery_notes where gallery_id=$1', [g.id]); await q('delete from gallery_carts where gallery_id=$1', [g.id]); await q('delete from gallery_items where gallery_id=$1', [g.id]); await q('delete from gallery_lists where gallery_id=$1', [g.id]); await q('delete from gallery_visitors where gallery_id=$1', [g.id]); await q('delete from galleries where id=$1', [g.id]); res.json({ ok: true });
   }));
   // The studio looking at its own pictures while it builds a gallery.
   // The studio sees thumbnails and screen-size copies. A film's original is also served to the studio, so its thumbnail can be made from it.
@@ -212,15 +215,17 @@ export function mountGalleries(app, d) {
     if (needKey && !okKey) throw new HttpError(401, 'Enter the password.');
     return { g, okKey };
   };
-  async function serve(req, res, g, item, v, asFile, webCopy) {
+  async function serve(req, res, g, item, v, asFile, webCopy, keep) {
     const b = need(), it = (await q('select * from gallery_items where id=$1 and gallery_id=$2 and ready=1', [item, g.id]))[0]; if (!it) throw new HttpError(404, 'That file was not found.');
     const range = req.get('range'), obj = await b.get(key(g.studio_id, g.id, it.id, v), range ? { range: req.raw.headers } : undefined); if (!obj) throw new HttpError(404, 'That file was not found.');
-    const h = { 'Cache-Control': 'private, max-age=86400', 'Accept-Ranges': 'bytes', 'Content-Length': String(obj.range ? obj.range.length : obj.size), 'X-Content-Type-Options': 'nosniff' };
+    const h = { 'Cache-Control': keep || 'private, max-age=86400', 'Accept-Ranges': 'bytes', 'Content-Length': String(obj.range ? obj.range.length : obj.size), 'X-Content-Type-Options': 'nosniff' };
     if (obj.range && range) { res.status(206); h['Content-Range'] = `bytes ${obj.range.offset}-${obj.range.offset + obj.range.length - 1}/${obj.size}`; }
     const nm = webCopy ? it.name.replace(/\.[^.]+$/, '') + '.jpg' : it.name; if (asFile || it.kind === 'file') h['Content-Disposition'] = `attachment; filename="${nm.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(nm)}`;
     const type = (obj.httpMetadata || {}).contentType || 'application/octet-stream';
     res.set(h).sendBytes(obj.body, /^(image\/(jpeg|png|webp|gif|avif|heic)|video\/(mp4|quicktime|webm))$/.test(type) ? type : 'application/octet-stream');   // never served as a page
   }
+  mountBlog(app, d, { mine, serve, home, lockedFilm });
+  const social = d.social ? mountSocial(app, d, { mine, serve, dropItem: (g, id) => dropItem(need(), g, id), trim: async (g, id) => { await need().delete(['o', 'm'].map(v => key(g.studio_id, g.id, id, v))); await q('update gallery_items set size=0 where id=$1 and gallery_id=$2', [id, g.id]); } }) : null;
   app.get('/g/:token', page('gallery.html'));
   app.get('/api/public/gallery/:token', limit('pget', 240, 6e4), wrap(async (req, res) => {
     const { g, okKey } = await open(req, false), st = await studioFace(g.studio_id);
@@ -345,6 +350,7 @@ export function mountGalleries(app, d) {
     const label = (g.name + (lname ? ' ' + lname : sec ? ' ' + ((secs.find(s => s.id === sec) || {}).name || '') : '')).replace(/[^\w .-]+/g, ' ').trim().slice(0, 80) || 'gallery';
     res.set({ 'Content-Disposition': `attachment; filename="${label}.zip"`, 'Cache-Control': 'private, no-store' }).sendBytes(zipStream(files, f => b.get(key(g.studio_id, g.id, f.r.id, f.v))), 'application/zip');
   }));
+  return { social };
 }
 
 /* ---------- a zip written by hand, with the 64-bit records so it can pass 4 GB ---------- */

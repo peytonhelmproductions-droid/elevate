@@ -144,7 +144,13 @@ that way.
 | Workflow starts on a tag, a lost lead, days with no reply, a date coming up | `TRIGGERS`, `trigger`, `timeTriggers` in `public/js/engine.js`; the settings are in `wfcSide` in `public/js/views-c.js` |
 | Board cards (quick look, the dot, initials), undo on a move, Previous and Next on a lead | `leadCard`, `card.peek`, `V.walk` in `public/js/views-a.js` |
 | How Status knows the way updates arrive (one-click copy or folder) and the "Turn on automatic updates" button | `buildInfo` in `scripts/build.mjs` (runs when Cloudflare builds; keeps only the owner and repository names), `GIT` in `src/worker.js`, `updatesBlock` in `public/js/status.js`, the last step of `startSteps` in `public/js/views-a.js`. The job itself is `.github/workflows/update-elevate.yml`; `scripts/update-elevate.yml` is the same text, kept where Cloudflare's import can copy it |
+| Questions in 1 to 3 columns on a form | `cfCols`, `cfSpan`, `cfRowEnds` and the `.cf-q*`/`.cf-w*` styles in `public/js/forms.js` (drawing), `fbColsRow` and `fbWidthRow` in `public/js/formbuilder.js`. Saved as `style.qCols` on the form and `width` (`one`, `two`, `full`) on a question. Any new field setting must also be listed in `publicFormView` in `src/ctx-extra.js`, or the live form never gets it |
 | How answer choices look on a form (plain, a rounded box around each, or buttons; 1 to 3 across) | `cfOptLook` and the `.cf-o-*` styles in `public/js/forms.js` (drawing), `fbOptBody` and `fbOptOne` in `public/js/formbuilder.js` (the settings). Saved as `style.optStyle`, `optCols`, `optDot` on the form and `optStyle`, `optCols` on one question |
+| Designed proposals, contracts, pricing guides and brochures | `public/js/docdesign.js` (templates `DDT`, the Designs page, sharing) on top of the website builder; `src/docs.js` (packages and the agreement on the page), `docStylesFor`, `docPageFor`, `docPublic` in `src/ctx-extra.js`, `ddFrame` and `ddReady` in `public/js/portal.js`. The agreement a client signs is always the contract's own words (`bodyFinal`), never the design. Clients see `live`, not `site`, and never a sample photo |
+| Blog posts from a gallery | `src/blog.js` (what a website gets, `/blog/TOKEN.js`), `public/js/blog.js` (the screen). A post can open only the files picked for it, never a locked film or a photo's original |
+| Tips | `tipCfg`, `tipNow` in `public/js/engine.js` (when), `tipBlock`, `tipAdd` in `public/js/portal.js`, `tipable`, `tipPaid` in `src/ctx-extra.js`, the checkout and `settleSession` in `src/worker.js`. A tip is its own line at checkout and its own record. Automatic payments never include one: keep it that way |
+| Social calendar | `src/social.js` (the posts, the every-minute sending, the address apps fetch files from), `public/js/social.js` (the calendar and the post window). See "Social calendar" below |
+| Instagram messages through Composio | `dmPull`, `/api/dm/check`, `/api/connect/igdm` in `src/worker.js`, `dmSync` in `src/ctx-extra.js`, `dmCheck` and `igRow` in `public/js/extra.js` |
 | Tutorials (written steps and videos) | `TUTORIALS` in `public/js/portal.js`; the videos are `public/help/<id>.mp4`, sent by `/help-video/:id` in `src/worker.js` |
 | The "What changed" note after an update | `WHATS_NEW` in `public/js/portal.js`. Add a short entry for each release |
 | A studio's own uploaded fonts | `myFonts`, `myFontsOn` in `public/js/core.js` (the list, and loading them); `czFonts` in `public/js/customize.js` (the Brand tab); `fontUpload` in `public/js/hosted.js`; `FONT_TYPES` and "photos used in proposal pages" in `src/worker.js` (keeping and sending the file); `ownFonts` in `src/site.js` (the website) |
@@ -584,8 +590,14 @@ The owner's Claude works on the site through the `/mcp` connection: the `site_*`
 
 ### Website templates
 
-`TPL` in `src/site.js` holds the five designed sites: Atelier, Reel, Sunday, Summit and After party. Each has its own look
-(`data-t`), styled in `public/css/site5.css`, with its own type, color and layout for every section; a section's layout is its
+There are 25 fully built sites, in three groups the owner picks between (`kind`: photo, video or both). Five are in `TPL` in
+`src/site.js` (Atelier, Reel, Sunday, Summit, After party; styled in `public/css/site5.css`). Twenty are in
+`src/site-templates.js`, styled in `public/css/site6.css`: the first part of that file is layouts any of the twenty can use, the
+second is one block per look. To add one: a `T(...)` entry there, its fonts in `FONTS6` (`src/site.js`), its look block in
+`site6.css`, and its row in `SITE_LOOKS` (`public/js/extra.js`) and `SITE_LOOK_IDS` (`src/ctx-extra.js`). A template is taken
+apart into canvas pieces when it is picked (`cvUnlock`), so a look may only use what that can copy: boxes, borders, plain
+gradients, one corner size, shadows, turned prints. No blend modes, outlines, text shadows or filters. Each look has its own style
+(`data-t`), with its own type, color and layout for every section; a section's layout is its
 `v`, which becomes a `v-<name>` class on the section. In `B(id, kind, v, samples, wording)` the fourth part is sample content
 (photos from `public/site-demo/`, film clips, couples' names, reviews, numbers, press names) and the fifth is wording that is
 copied into the owner's draft when they take the template (headlines, section headings, steps). Sample content is filled in
@@ -772,6 +784,47 @@ the sections, a note from the studio, helpful links, and colors, fonts and shape
 `settings.studio.portal` (`publicSettings` in `src/ctx-extra.js`). Every word is escaped when drawn, a photo must be https or the studio's
 own upload (`ppUrl`), and a link must be https. A section with nothing in it is left out. "Your next steps" cannot be hidden.
 
+## Social calendar
+
+- Posts are in the table `social_posts`. The every-minute job (`tick`) asks one small question and works only when a post is due. Each step is
+  written down before the next, so a stopped run carries on. **Never make a publish step repeat by itself after no answer came back**: that is
+  how a post goes out twice. The post is marked "did not post" and the owner is told to look first.
+- Only Instagram and Facebook post by themselves (`AUTO`), through the owner's own Composio sign-ins. Every other app is a reminder (`HAND`):
+  TikTok shows posts from an unapproved app only to the person who made them.
+- Photos are cut to shape in the browser and the copy is kept in one hidden gallery per studio (project `~social`), which no list shows.
+  `/api/public/social/TOKEN/N` opens only while its post is being sent, and only that post's files. Keep it that way.
+- A draft never goes out, whatever its date. Only the owner connects accounts.
+- A picture someone uploads (often a finished design) is never cropped by itself: `socWhole` turns on "Fit with edges" when the post's own
+  shape would cut it.
+
+## The post maker (carousels and reels)
+
+- `public/js/pmdraw.js` looks at pictures, chooses, lays out and draws. It has no screens. `public/js/postmaker.js` is the screens, the player and
+  the export. A design is plain data (`kind`, `tpl`, `look`, `slides`) kept in its post's body as `make` (60 KB at most). The calendar list only
+  says `made`; the design itself comes from `/api/social/:id/make` when someone opens it.
+- To add a carousel template, add an entry to `PM_CAR` (and to `PM_FIRST` in postmaker.js); a reel, to `PM_REEL` and `pmMoment`. Design our own:
+  never copy another product's or a designer's layout. Try it on dark photos, all upright, all wide, and a gallery of 10.
+- Everything runs in the browser, with rules. The studio's own AI is asked only when the owner ticked the box (`settings.social.aiPhotos`) and saved
+  a key. It gets numbered sheets of small copies: no names, dates or emails. Keep it that way.
+- A photo over two slides (`pan`) is used only when nothing important is in its middle (`pmPanOk`).
+- Reels are encoded with the browser's own video encoder (H.264 and AAC, what Instagram takes) and packed by `public/vendor/mp4-muxer.js` (MIT).
+  With only the space that comes with Elevate, the video is made small enough to fit (`GAL.small`).
+- Fixed paths under `/api/social/` (`pick`, `box`, `accounts`) must be added before `/api/social/:id`.
+
+## The owner's own calendar, by name
+
+The studio's lists hold only start and end times (`availability.external`, `gcalBusy`), because those lists reach the booking page, client
+pages and team logins. What the events are called is kept apart, in `meta` under `calnames:<studio>:<ics|gcal>`, and only the owner can read it
+(`/api/calendar/mine`). Never put a name, place or link from someone's calendar into the lists. A host's calendar (another person) keeps
+times only. Disconnecting a calendar deletes its names.
+
+## Instagram messages (Composio)
+
+For a studio without ManyChat; the two are never on together. Composio has no event for a new message, so the inbox page asks: at once when it
+opens, every 12 seconds while it is open, slower when nobody is there, and never when it is closed. The owner chose this so the free Composio
+allowance lasts. Do not add a background check, and do not show an unread number for these messages outside the inbox: it would be out of date.
+Messages are kept in `S.texts` like ManyChat's, with Instagram's own id in `mid`, so nothing is added twice.
+
 ## Instagram messages (ManyChat)
 
 Only for a studio that connected its own ManyChat (Pro plan, because it needs the "External Request" step). The owner types the API key on
@@ -911,9 +964,12 @@ A form can act on answers in two places, and both use the same test (`formRuleHi
 
 ## Form builder (2.41)
 
-The builder (`public/js/formbuilder.js`) has no tabs. The left side is one list of sections (`fbSideHTML`, each a `fbSec`); which ones are
-open is kept in `FBX.open`. `fbGroup('design' | 'after' | 'share' | 'fields')` opens a set of them. To add a setting, add it to the
-section it belongs to; do not bring tabs back.
+Since 2.93 the builder (`public/js/formbuilder.js`) fills the screen (`#fbt`). Along the top: Create, Flow, Share, Results (`FBX.view`: build,
+map, share, stats). In Create, the left lists every question and what happens after the last one (`fbLeftHTML`), the middle is the form
+itself, and the right (`fbSideHTML`) holds four panels in `FBX.tab`: `fields` (the picked question), `design`, `after`, `adv`. A setting is
+a section (`fbSec`); which ones are open is kept in `FBX.open`, and `FBX.want` opens the panel that holds a section. What can be added is
+`FB_ADDS`. New forms ask one question at a time with no card around them (`flow: 'steps'`, `style.open`, drawn by `.cf-open` in `forms.js`);
+forms made before keep their look.
 
 - **Preview you type into.** In Edit mode the preview is the real renderer with `pick: true`. `fbDecorate` marks text as editable
   (`data-ed="path into FB"`), and adds a drag handle and a small bar to each field. Typing writes straight to `FB` (`fbPut`) and

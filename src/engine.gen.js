@@ -1,6 +1,6 @@
 // GENERATED FILE. Do not edit. Change public/js/core.js, engine.js, seed.js or src/ctx-extra.js instead,
 // then run "npm run build" (wrangler does this for you before dev and deploy).
-export const VERSION = "2.91.0";
+export const VERSION = "2.97.0";
 // How this copy was put online (see buildInfo in scripts/build.mjs). Status reads it to say how updates arrive.
 export const BUILD = {"ci":false,"repo":"","branch":"main","auto":true,"flow":"# Keeps this copy of Elevate on the newest version. It runs by itself once a day, and you can run it any time:\n# Actions, then \"Update Elevate\", then \"Run workflow\".\n#\n# It replaces the program, never the data. Your clients, projects and settings live in your Cloudflare database.\n# It leaves wrangler.jsonc alone (that file says which database and address are yours) and CUSTOM.md too.\n# If you or Claude changed the code in this copy, turn this off first (Actions, \"Update Elevate\", the \"...\" menu,\n# \"Disable workflow\"): an update replaces changed files with the standard ones.\nname: Update Elevate\non:\n  schedule:\n    - cron: \"23 9 * * *\"\n  workflow_dispatch:\npermissions:\n  contents: write\nenv:\n  ELEVATE_SOURCE: https://github.com/peytonbh716/elevate-studio.git\njobs:\n  update:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n      - name: Get the newest version\n        run: |\n          git clone --depth 1 \"$ELEVATE_SOURCE\" /tmp/elevate-new\n          bash /tmp/elevate-new/scripts/apply-update.sh /tmp/elevate-new .\n"};
 // The email markup from core.js, on its own, for sendOne in worker.js.
@@ -656,6 +656,25 @@ function sendInvoice(inv, opt = {}) {
   const p = proj(inv.projectId); inv.status = 'sent'; inv.sentAt = opt.ts || nowISO();
   log(p, 'invoice', `Invoice ${inv.number} ${opt.word || 'sent'} (${money(invTotals(inv).total)})`, opt.ts);
 }
+/* ---------- tips ----------
+   settings.payments.tips switches them on; settings.payments.tip holds how: when (any of TIP_WHEN), days, mode ("card" through Stripe,
+   or "words": one sentence, such as a Venmo name), words, picks (the amounts offered). A project can differ: tipAsk "on" or "off".
+   A tip is always a choice made at that moment. It is never part of automatic payments. */
+const TIP_WHEN = [['booking', 'At booking, with the first payment'], ['every', 'With every payment'], ['last', 'With the last payment'], ['before', 'Before the event'], ['day', 'On the day of the event'], ['after', 'After the event']];
+function tipCfg() {
+  const x = (S.settings.payments || {}).tip || {}, when = (Array.isArray(x.when) ? x.when : ['day', 'after']).filter(k => TIP_WHEN.some(w => w[0] === k)), picks = (Array.isArray(x.picks) ? x.picks : []).map(Number).filter(n => n >= 1 && n <= 5000).slice(0, 4);
+  return { on: !!(S.settings.payments || {}).tips, mode: x.mode === 'words' ? 'words' : 'card', when, days: Math.min(365, Math.max(1, Math.round(Number(x.days)) || 7)), words: String(x.words || '').slice(0, 400), title: String(x.title || '').slice(0, 80), picks: picks.length ? picks : [50, 100, 200] };
+}
+// Is the tip offered on its own right now? (`part`: is it offered beside this payment?)
+function tipNow(p, inv, part) {
+  const c = tipCfg(); if (!p || !c.on || p.tipAsk === 'off' || p.status === 'lost' || (c.mode === 'words' && !c.words.trim())) return false; if (p.tipAsk === 'on') return true;
+  const td = today(), d = p.eventDate || '', left = d ? dayDiff(d, td) : null, has = k => c.when.includes(k), invs = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft'), all = invs.flatMap(i => i.schedule || []), due = all.filter(x => !x.paidAt), paid = all.filter(x => x.paidAt);
+  if (left != null && ((has('before') && left > 0 && left <= c.days) || (has('day') && left === 0) || (has('after') && left < 0))) return true;
+  if (part) return has('every') || (has('booking') && !paid.length) || (has('last') && due.length === 1 && due[0].id === part.id);
+  // On its own, a payment's tip stays open for two weeks after that payment, for people who pay automatically or thought of it later.
+  const lately = x => !!x && !!x.paidAt && Date.now() - new Date(x.paidAt).getTime() < 14 * 864e5 && !x.undated;
+  return (has('every') && paid.some(lately)) || (has('booking') && paid.length === 1 && lately(paid[0])) || (has('last') && !!all.length && !due.length && paid.some(lately));
+}
 function payPart(inv, partId, opt = {}) {
   const part = inv.schedule.find(x => x.id === partId); if (!part || part.paidAt) return;
   const p = proj(inv.projectId);
@@ -674,10 +693,26 @@ function payPart(inv, partId, opt = {}) {
 }
 function unpayPart(inv, partId) { const part = inv.schedule.find(x => x.id === partId); if (!part) return; log(proj(inv.projectId), 'payment', `Payment of ${money(part.amount)} marked unpaid`); part.paidAt = null; part.method = ''; }
 
+/* ---------- designed documents (public/js/docdesign.js) ----------
+   What a design is drawn from: the words that fill themselves in, the packages on offer, and where its buttons lead. `doc` is a proposal or a
+   contract; without one (a guide, a brochure, or a design being made) the client's words are samples and only the builder may show them. */
+const docDesignOf = doc => (doc && doc.dz ? (S.settings.docDesigns || []).find(x => x.id === doc.dz) || null : null);
+function docCtx(kind, doc) {
+  const st = S.settings.studio, p = doc ? proj(doc.projectId) : null, c = p ? contactOf(p) : null, wed = st.kind !== 'other', loose = kind === 'guide' || kind === 'brochure';
+  const ids = doc && doc.packageIds, list = kind === 'contract' ? [] : (ids ? ids.map(id => pkg(id)).filter(Boolean) : S.packages.slice(0, loose ? 12 : 3)), adds = kind === 'contract' ? [] : (doc && doc.addonIds ? doc.addonIds.map(id => S.addons.find(a => a.id === id)).filter(Boolean) : S.addons.filter(a => a.name).slice(0, 20));
+  const low = S.packages.map(k => Number(k.price)).filter(n => n > 0).sort((a, b) => a - b)[0], W = c ? { first: first(c.name), second: first(c.partnerName), name: coupleName(c) || p.name, date: p.eventDate ? fmtLong(p.eventDate) : '', venue: p.venue || '' } : loose ? {} : wed ? { first: 'Ava', second: 'Ryan', name: 'Ava & Ryan', date: 'October 9, 2027', venue: 'Ridgeline Farm' } : { first: 'Jordan', second: '', name: 'Jordan Lee', date: fmtLong(today()), venue: '' };
+  const site = String(st.website || '').replace(/^https?:\/\//i, '').replace(/\/+$/, ''), f = S.forms.find(x => x.token && x.kind !== 'questionnaire'), base = typeof PORTAL_BASE === 'string' ? PORTAL_BASE : '', mail = /^[^\s@"'<>]+@[^\s@"'<>]+$/.test(st.email || '') ? 'mailto:' + st.email : '', hash = { '#dd-email': mail || 'none', '#dd-form': f ? base + '/f/' + f.token : mail || 'none', '#dd-book': typeof STUDIO_SLUG === 'string' && STUDIO_SLUG ? base + '/book/' + STUDIO_SLUG : mail || 'none' };
+  return { kind, hash, words: Object.assign({ first: '', second: '', name: '', date: '', venue: '', studio: st.name || '', owner: st.owner || '', email: st.email || '', phone: st.phone || '', website: site, year: today().slice(0, 4), from: low ? money(low) : '' }, W, { initials: [W.first, W.second].filter(Boolean).map(x => x[0].toUpperCase()).join(' & ') || String(st.name || '').trim().charAt(0).toUpperCase() }),
+    packs: list.map(k => ({ id: k.id, name: k.name, desc: k.desc || '', price: Number(k.price) ? money(k.price) : '' })), adds: adds.map(a => ({ name: a.name, price: money(a.price) })) };
+}
+// The design's colors and fonts, for the steps around it (extras, signature, payment).
+const docStyle = x => { const s = (x && (x.live || x.site)) || {}, l = s.pal || {}, hex = v => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : ''); return { bg: hex(l.bg), card: hex(l.bg) && hex(l.panel) ? (l.panel) : '', ink: hex(l.ink), accent: hex(l.accent), headFont: (s.fonts || {}).head || '', bodyFont: (s.fonts || {}).body || '', width: 'medium', radius: 10 }; };
+
 /* ---------- contracts ---------- */
 function newContract(p, tplId, opt = {}) {
   const tpl = tplId === '__blank' ? { name: 'Contract', body: '' } : S.contractTpls.find(t => t.id === tplId) || S.contractTpls[0];
   const c = { id: uid('k'), projectId: p.id, title: tpl.name, body: tpl.body, bodyFinal: '', status: 'draft', signers: [{ id: uid('sg'), name: contactOf(p).name || 'Client', sig: null }], clientSig: null, studioSig: null, hash: '', audit: [{ ts: opt.ts || nowISO(), event: tplId === '__blank' ? 'Created blank' : 'Created from template "' + tpl.name + '"' }], created: opt.ts || nowISO() };
+  const dz = tpl.dz || (S.settings.docDefault || {}).contract; if (dz && (S.settings.docDesigns || []).some(x => x.id === dz)) c.dz = dz;
   S.contracts.push(c); return c;
 }
 function sendContract(c, opt = {}) {
@@ -740,6 +775,7 @@ function countersign(c, opt = {}) {
 /* ---------- proposals (pick a package, sign, pay) ---------- */
 function newProposal(p, d = {}) {
   const pr = { id: uid('q'), projectId: p.id, title: d.title || `Proposal for ${coupleName(contactOf(p))}`, message: d.message || '', packageIds: d.packageIds || [], addonIds: d.addonIds || [], contractTplId: d.contractTplId || (S.contractTpls[0] || {}).id || '', planTplId: d.planTplId || (S.planTpls[0] || {}).id || '', status: 'draft', selected: null, contractId: null, invoiceId: null, created: d.ts || nowISO(), sentAt: null, viewedAt: null, acceptedAt: null, page: d.page || null };
+  const dz = d.dz === undefined && !d.page ? (S.settings.docDefault || {}).proposal : d.dz; if (dz && (S.settings.docDesigns || []).some(x => x.id === dz)) pr.dz = dz;
   S.proposals.push(pr); return pr;
 }
 function sendProposal(pr, opt = {}) {
@@ -2214,9 +2250,19 @@ function payerSlice(x, cfg) {
   out.contacts = [{ id: 'payer', name: py.name, partnerName: '', email: py.email, phone: '', tags: [], notes: '' }];
   out.projects = [{ id: p.id, contactId: 'payer', name: p.name, type: p.type, stage: '', status: p.status, eventDate: p.eventDate, venue: '', city: '', services: '', packageId: '', bookedAt: p.bookedAt, created: p.created, team: [], shots: [], vendors: [], activity: [], notes: '', source: '', budget: '', portalToken: py.token, autopay: null, timeline: [], deliverables: [] }];
   out.contracts = S.contracts.filter(c => c.projectId === p.id && c.payerId === py.id && c.status !== 'draft').map(c => Object.assign({}, c, { body: '' }));
-  out.invoices = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft');
+  out.invoices = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft'); docStylesFor(out, out.contracts);
   return out;
 }
+/* Designed documents. A client's page gets only the colors and fonts of the designs on its own documents; the finished page is asked for
+   one document at a time (docPageFor), with the same check as everything else: this link, this project, and never a draft. */
+function docStylesFor(out, docs) { const m = {}; docs.forEach(d => { const x = docDesignOf(d); if (x) m[x.id] = docStyle(x); }); if (Object.keys(m).length) out.settings.docStyles = m; }
+function docPageFor(a) {
+  const p = projectByToken(a.t), py = p ? null : payerByToken(a.t), pid = p ? p.id : py ? py.p.id : ''; if (!pid) return null;
+  const doc = a.kind === 'proposal' && p ? S.proposals.find(x => x.id === a.id && x.projectId === pid && x.status !== 'draft') : a.kind === 'contract' ? S.contracts.find(x => x.id === a.id && x.projectId === pid && x.status !== 'draft' && (p ? !x.payerId : x.payerId === py.py.id)) : null, x = docDesignOf(doc); if (!x) return null;
+  return { site: x.live || x.site, fonts: myFonts(), name: S.settings.studio.name, title: doc.title, ctx: docCtx(a.kind, doc) };
+}
+// A pricing guide or brochure with its link turned on. The link opens that one design and nothing else.
+function docPublic(tok) { const x = (S.settings.docDesigns || []).find(y => y.on && y.token && y.token === tok && (y.kind === 'guide' || y.kind === 'brochure')); return x ? { site: x.live || x.site, fonts: myFonts(), name: S.settings.studio.name, title: S.settings.studio.name + ': ' + x.name, ctx: docCtx(x.kind, null) } : null; }
 
 // What a visitor may know about an event type: enough to draw the booking screen, nothing about the studio's own settings.
 const publicType = t => ({ id: t.id, slug: t.slug || '', kind: t.kind || 'one', name: t.name, duration: t.duration, buffer: t.buffer, step: t.step, location: t.location, desc: t.desc, capacity: t.capacity, price: t.price, dates: t.dates || [], questions: t.questions || [], redirect: t.redirect || '', secret: !!t.secret, hosts: hostsOf(t) });
@@ -2225,7 +2271,7 @@ function publicSettings(cfg, types) {
   return { meta: { setup: true, sample: false }, studio: { name: s.studio.name, owner: s.studio.owner, email: s.studio.email, phone: s.studio.phone, website: s.studio.website, tz: s.studio.tz || '', look: clientLook(), credit: s.studio.credit !== false, brand: (s.custom || {}).brand || null, portal: (s.custom || {}).portal || null },
     currency: s.currency, taxRate: 0, stages: s.stages, sources: [], expenseCats: [], deliverables: [], team: [], sessionTypes: (types || typesListed()).map(publicType), availability: Object.assign({}, s.availability, { link: '', zoomOn: false, meetOn: false, gcalOn: false, gcalNote: '', own: (s.availability.own || []).filter(e => e.busy !== false).map(e => ({ start: e.start, end: e.end, allDay: !!e.allDay })) }), hosts: (s.hosts || []).map(h => ({ id: h.id, name: '', own: !!h.own, days: h.days || {}, external: (h.external || []).concat(h.gcalBusy || []).map(e => ({ start: e.start, end: e.end })) })),   // a host's hours and busy times only: no name, email or links
    
-    email: { mode: 'log' }, reminders: { on: false, before: 0, after: 0 }, payments: { link: s.payments.link || '', wise: s.payments.wise || '', bank: s.payments.bank || '', later: !!cfg.stripe && !!s.payments.later, tips: !!cfg.stripe && !!s.payments.tips, stripe: !!cfg.stripe, paypal: !!cfg.paypal, square: !!cfg.square, test: !cfg.stripe && !cfg.paypal && !cfg.square && !!cfg.test } };
+    email: { mode: 'log' }, reminders: { on: false, before: 0, after: 0 }, payments: { link: s.payments.link || '', wise: s.payments.wise || '', bank: s.payments.bank || '', later: !!cfg.stripe && !!s.payments.later, tips: !!s.payments.tips && (!!cfg.stripe || tipCfg().mode === 'words'), tip: s.payments.tips ? tipCfg() : null, stripe: !!cfg.stripe, paypal: !!cfg.paypal, square: !!cfg.square, test: !cfg.stripe && !cfg.paypal && !cfg.square && !!cfg.test } };
 }
 function busyAppts(ownProjectId) {
   // The event type stays on a hidden booking so a group time can show how many spots are left. No names or details leave.
@@ -2244,8 +2290,8 @@ function portalSlice(token, cfg) {
   out.contacts = [{ id: c.id, name: c.name, partnerName: c.partnerName, email: c.email, phone: c.phone, tags: [], notes: '' }];
   out.projects = [{ id: pid, contactId: c.id, name: p.name, type: p.type, stage: p.stage, status: p.status, eventDate: p.eventDate, venue: p.venue, city: p.city, services: p.services, packageId: p.packageId, bookedAt: p.bookedAt, created: p.created,
     team: [], shots: [], vendors: [], activity: [], notes: '', source: '', budget: '', portalToken: p.portalToken, autopay: p.autopay ? { on: !!p.autopay.on, card: p.autopay.card || '' } : null,
-    tips: (p.tips || []).map(t => ({ amount: t.amount, at: t.at })), place: placeOf(p), timeline: (p.timeline || []).map(r => ({ id: r.id, time: r.time, title: r.title, notes: '' })), deliverables: (p.deliverables || []).filter(d => d.done && d.link) }];
-  out.proposals = proposals;
+    tips: (p.tips || []).map(t => ({ amount: t.amount, at: t.at })), tipAsk: p.tipAsk || '', place: placeOf(p), timeline: (p.timeline || []).map(r => ({ id: r.id, time: r.time, title: r.title, notes: '' })), deliverables: (p.deliverables || []).filter(d => d.done && d.link) }];
+  out.proposals = proposals; docStylesFor(out, proposals.concat(S.contracts.filter(x => x.projectId === pid && x.status !== 'draft' && !x.payerId)));
   out.contracts = S.contracts.filter(x => x.projectId === pid && x.status !== 'draft' && !x.payerId).map(x => Object.assign({}, x, { body: '' }));
   out.invoices = S.invoices.filter(x => x.projectId === pid && x.status !== 'draft');
   out.formSends = sends; out.forms = S.forms.filter(f => fids.has(f.id)).map(f => Object.assign({}, f, { token: '' }));
@@ -2327,7 +2373,7 @@ function missingRequired(form, a) { const path = formPath(form, a); return (path
 /* Galleries. The gallery page gets the studio's name and colors and nothing else. */
 // One gallery's design (made in the gallery builder) and the words it may fill in. Used on the server only; the page gets the finished parts.
 function galleryPage(a) { const x = (S.settings.galDesigns || []).find(y => y.id === a.design); if (!x) return null; const p = proj(a.projectId), c = p ? contactOf(p) : {}; return { site: x.live || x.site, fonts: myFonts(), words: { first: first(c.name), second: first(c.partnerName), last: c.partnerName ? '' : String(c.name || '').trim().split(/\s+/).slice(1).join(' '), date: p && p.eventDate ? fmtLong(p.eventDate) : '', studio: S.settings.studio.name } }; }
-function galleryFace() { return { currency: S.settings.currency || 'USD', name: S.settings.studio.name, look: clientLook(), brand: (S.settings.custom || {}).brand || null, store: storeFace() }; }
+function galleryFace() { return { currency: S.settings.currency || 'USD', name: S.settings.studio.name, website: S.settings.studio.website || '', look: clientLook(), brand: (S.settings.custom || {}).brand || null, store: storeFace() }; }
 // "Your gallery is ready", sent through the same queue as every other client email. Also listed under the project's deliverables, so it shows in the client portal.
 function galleryEmail(d) {
   const p = proj(d.projectId); if (!p) return 'That project was not found.'; const c = contactOf(p); if (!c || !c.email) return 'This client has no email address yet.';
@@ -2464,7 +2510,7 @@ const formStyleNow = f => { const st = brandForm(); Object.keys(f.style || {}).f
 function publicFormView(token) {
   const f = formByToken(token); if (!f) return null; const fst = formStyleNow(f);
   return { lookup: (f.spam || {}).check === false ? '' : ((f.fields.find(fl => fl.map === 'contact.phone') || {}).id || ''), studio: S.settings.studio.name, tags: pubTags(), look: clientLook(), form: { id: f.id, kind: f.kind, name: f.name, intro: f.intro || '', thanks: f.thanks || '', thanksBody: f.thanksBody || '', redirect: /^https?:\/\//i.test(f.redirect || '') ? f.redirect : '', early: !!f.early, flow: f.flow === 'steps' ? 'steps' : '', booking: formBooking(f), style: fst, fonts: myFonts().filter(m => Object.keys(fst).some(k => /font$/i.test(k) && fst[k] === m.name)), css: str(f.css, 20000), code: str(f.code, 20000),
-    fields: f.fields.map(fl => ({ id: fl.id, type: fl.type, label: fl.label, required: !!fl.required, options: fl.options || [], help: fl.help || '', placeholder: fl.placeholder || '', width: fl.width || '', text: fl.text || '', src: fl.src || '', param: fl.param || '', value: fl.value || '', logic: (fl.logic || []).slice(0, 20).map(r => ({ is: str(r.is, 200), then: str(r.then, 6), url: r.then === 'endurl' && /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) })), endTitle: str(f.endTitle, 200), endBody: str(f.endBody, 2000),
+    fields: f.fields.map(fl => ({ id: fl.id, type: fl.type, label: fl.label, required: !!fl.required, options: fl.options || [], help: fl.help || '', placeholder: fl.placeholder || '', width: fl.width || '', optStyle: str(fl.optStyle, 10), optCols: Number(fl.optCols) || 0, btn: str(fl.btn, 40), text: fl.text || '', src: fl.src || '', param: fl.param || '', value: fl.value || '', logic: (fl.logic || []).slice(0, 20).map(r => ({ is: str(r.is, 200), then: str(r.then, 6), url: r.then === 'endurl' && /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) })), endTitle: str(f.endTitle, 200), endBody: str(f.endBody, 2000),
     // Rules that end the form go to the page so it can stop before anything is sent. Rules that only choose where to go afterwards stay here.
     rules: (f.rules || []).filter(r => r && (r.then === 'end' || r.then === 'page')).slice(0, 20).map(r => ({ then: r.then, to: r.then === 'page' ? Number(r.to) || 0 : 0, any: !!r.any, when: (r.when || []).slice(0, 8).map(c => ({ f: str(c.f, 60), op: str(c.op, 10), v: str(c.v, 200) })), msg: str(r.msg, 600), url: /^https:\/\//i.test(r.url || '') ? str(r.url, 500) : '' })) } };
 }
@@ -2660,13 +2706,15 @@ function payable(token, invoiceId, partId) {
   if (x) return { projectId: p.id, invoiceId: inv.id, partId: part.id, amount: part.amount, currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${part.label} (${inv.number})`, email: x.py.email, token: x.py.token, payer: true };
   return { projectId: p.id, invoiceId: inv.id, partId: part.id, amount: part.amount, currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: ${part.label} (${inv.number})`, email: contactOf(p).email, token: p.portalToken };
 }
-/* A tip is the one amount a client chooses. The server sets the limits (whole cents, $1 to $5,000, tips switched on, the
-   wedding date reached) and what is written down later is the amount Stripe says it collected, never a number from the page. */
+/* A tip is the one amount a client chooses. The server sets the limits (whole cents, $1 to $5,000, tips switched on and
+   offered at this moment: tipNow in engine.js) and what is written down later is an amount Stripe says it collected, never a number from the page. */
 const TIP_MIN = 100, TIP_MAX = 500000;
-function tipable(token, cents) {
-  const p = projectByToken(token), n = Number(cents); if (!p || !S.settings.payments.tips) return null;
+function tipable(token, cents, invoiceId, partId) {
+  const p = projectByToken(token), n = Number(cents), c = tipCfg(); if (!p || !c.on || c.mode !== 'card') return null;
   if (!Number.isInteger(n) || n < TIP_MIN || n > TIP_MAX) return null;
-  if (!p.eventDate || p.eventDate > today() || p.status === 'lost') return null;
+  const inv = invoiceId ? S.invoices.find(x => x.id === invoiceId && x.projectId === p.id) : null, part = inv ? inv.schedule.find(x => x.id === partId && !x.paidAt) : null;
+  // Beside a payment, or on its own. Someone whose card is charged automatically can add one on its own whenever a payment is.
+  if (!(part ? tipNow(p, inv, part) || tipNow(p) : tipNow(p) || (p.autopay && p.autopay.on && S.invoices.some(i => i.projectId === p.id && i.status !== 'draft' && i.schedule.some(x => !x.paidAt && i.schedule.find(y => !y.paidAt) === x && tipNow(p, i, x)))))) return null;
   return { projectId: p.id, amount: n, currency: (S.settings.currency || 'USD').toLowerCase(), label: `${S.settings.studio.name}: tip`, email: contactOf(p).email };
 }
 function tipPaid(projectId, cents, ref) {
@@ -2839,7 +2887,7 @@ function serverParts(k, max) {
    Returns, for each list, the text the sending browser now holds, or null when the server's copy has moved on and must be sent back whole. */
 /* ---------- text messages ---------- */
 function textsOut() { return (S.texts || []).filter(t => t.ch !== 'ig' && t.dir === 'out' && t.status === 'sending').slice(0, 8).map(t => ({ id: t.id, to: t.to, body: t.body, wa: !!t.wa, via: t.via || '', media: t.media && /^https?:\/\//.test(t.media.url || '') ? t.media.url : '' })); }
-function textDone(a) { const t = (S.texts || []).find(x => x.id === a.id); if (t) { t.status = a.status; t.error = a.error || ''; if (a.status === 'sent') t.ts = nowISO(); } }
+function textDone(a) { const t = (S.texts || []).find(x => x.id === a.id); if (t) { if (a.mid) t.mid = str(a.mid, 300); t.status = a.status; t.error = a.error || ''; if (a.status === 'sent') t.ts = nowISO(); } }
 function inboundText(a) {
   const wa = /^whatsapp:/i.test(String(a.from || '')), from = str(String(a.from || '').replace(/^whatsapp:/i, ''), 30), key = phoneKey(from), body = str(a.body, 1600), sid = str(a.sid, 60), media = (Array.isArray(a.media) ? a.media : []).filter(m => m && /^https:\/\//.test(String(m.url || ''))).slice(0, 4).map(m => ({ url: str(m.url, 600), type: str(m.type, 60) })); if (key.length < 10 || (!body && !media.length)) return {}; S.texts = S.texts || []; if (sid && S.texts.some(t => t.sid === sid)) return { dup: true };
   const c = S.contacts.find(x => phoneKey(x.phone) === key), p = c ? S.projects.filter(x => x.contactId === c.id).slice(-1)[0] : null, word = body.trim().toUpperCase();
@@ -2852,14 +2900,27 @@ function dmsOut() { return (S.texts || []).filter(t => t.ch === 'ig' && t.dir ==
 // A message someone sent the studio on Instagram, passed on by the studio's ManyChat. It joins that person's conversation; a known client is matched by an earlier message or by their Instagram name.
 function inboundDm(a) {
   const sub = str(a.sub, 40).replace(/[^\w-]/g, ''), body = str(a.body, 2000), name = str(a.name, 120), user = igKey(str(a.user, 80)); if (!sub || !body) return {}; S.texts = S.texts || [];
-  const prev = S.texts.filter(t => t.ch === 'ig' && t.igSub === sub).slice(-1)[0]; if (prev && prev.dir === 'in' && prev.body === body && Date.now() - Date.parse(prev.ts) < 20000) return { dup: true };   // ManyChat sending the same message again
+  const prev = S.texts.filter(t => t.ch === 'ig' && t.igSub === sub).slice(-1)[0]; if (!a.mid && prev && prev.dir === 'in' && prev.body === body && Date.now() - Date.parse(prev.ts) < 20000) return { dup: true };   // ManyChat sending the same message again
   let c = S.contacts.find(x => x.igSub === sub);
   if (!c && user) { const ids = ((S.settings.custom || {}).fields || []).filter(f => /instagram|\big\b/i.test(f.label || '')).map(f => f.id).concat(['instagram']), hit = x => ids.some(k => x[k] && igKey(x[k]) === user);
     c = S.contacts.find(hit); if (!c) { const pp = S.projects.find(hit); if (pp) c = S.contacts.find(x => x.id === pp.contactId); } if (c) c.igSub = sub; }
   const p = c ? S.projects.filter(x => x.contactId === c.id).slice(-1)[0] : (prev && proj(prev.projectId)) || null;
   const igSt = igState(sub);
-  S.texts.push(igCarry({ id: uid('x'), ch: 'ig', projectId: p ? p.id : '', igSub: sub, igName: name || (prev ? prev.igName || '' : ''), igUser: user || (prev ? prev.igUser || '' : ''), dir: 'in', body, ts: nowISO(), read: false, status: 'received' }, igSt, igSt.set && igSt.stage === 'follow' ? 'talk' : '')); if (S.texts.length > 4000) S.texts.splice(0, S.texts.length - 4000);
-  if (p) { log(p, 'text', 'Instagram message received'); emit('message.received', p, { via: 'instagram' }); } return { matched: !!p };
+  S.texts.push(igCarry({ id: uid('x'), ch: 'ig', projectId: p ? p.id : '', igSub: sub, igName: name || (prev ? prev.igName || '' : ''), igUser: user || (prev ? prev.igUser || '' : ''), dir: a.out ? 'out' : 'in', body, ts: a.ts || nowISO(), read: !!(a.old || a.out), status: a.out ? 'sent' : 'received' }, igSt, igSt.set && (igSt.stage === 'follow' && !a.out || igSt.stage === 'new' && a.out) ? 'talk' : '')); if (a.mid) S.texts[S.texts.length - 1].mid = a.mid; if (S.texts.length > 4000) S.texts.splice(0, S.texts.length - 4000);
+  if (p && !a.old && !a.out) { log(p, 'text', 'Instagram message received'); emit('message.received', p, { via: 'instagram' }); } return { matched: !!p };
+}
+// Instagram messages read through Composio, oldest first. Each has Instagram's own id, so asking again never adds one twice. What the owner wrote in
+// the Instagram app comes along too. The very first read brings in recent history as already read.
+function dmSync(a) {
+  S.texts = S.texts || []; const have = new Set(S.texts.filter(t => t.mid).map(t => t.mid)); let n = 0;
+  (a.list || []).slice(0, 200).forEach(m => {
+    const mid = str(m.mid, 300), sub = str(m.sub, 40).replace(/[^\w-]/g, ''), body = str(m.body, 2000), user = igKey(str(m.user, 80)); if (!mid || !sub || !body || have.has(mid)) return; have.add(mid);
+    const mine = m.dir === 'out', ms = Date.parse(m.ts); if (mine) { const same = S.texts.find(t => t.ch === 'ig' && t.dir === 'out' && !t.mid && t.igSub === sub && t.body === body && Math.abs(Date.parse(t.ts) - ms) < 9e5); if (same) { same.mid = mid; return; } }   // a reply sent from here, seen again
+    // Someone known from before under another number (ManyChat's) keeps one conversation.
+    if (user && !S.texts.some(t => t.ch === 'ig' && t.igSub === sub)) { const old = S.texts.filter(t => t.ch === 'ig' && t.igUser === user).slice(-1)[0]; if (old) { const was = old.igSub; S.texts.forEach(t => { if (t.ch === 'ig' && t.igSub === was) t.igSub = sub; }); S.contacts.forEach(c => { if (c.igSub === was) c.igSub = sub; }); } }
+    inboundDm({ sub, body, name: m.name, user, mid, ts: m.ts, out: mine, old: !!a.first }); n++;
+  });
+  return n;
 }
 /* ---------- email list and campaigns ---------- */
 function subscribeOp(a) {
@@ -3049,7 +3110,7 @@ const isEmailish = v => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v || ''));
 /* Claude and the studio's website. Claude changes the DRAFT only; the owner looks at it on the Website page and presses Publish.
    Two ways to work: the designed site (pages made of sections), or free code (files Claude writes: any HTML, CSS, JavaScript). */
 const SITE_KINDS = ['hero', 'band', 'work', 'stories', 'films', 'reel', 'points', 'steps', 'stats', 'press', 'about', 'packs', 'reviews', 'faq', 'text', 'photo', 'cta', 'contact', 'free'];
-const SITE_LOOK_IDS = ['atelier', 'reel', 'sunday', 'summit', 'afterparty', 'editorial', 'cinema', 'airy', 'wild', 'mono', 'ivory', 'noir', 'sand', 'sea', 'pop', 'dusk'];
+const SITE_LOOK_IDS = ['atelier', 'reel', 'sunday', 'summit', 'afterparty', 'editorial', 'cinema', 'airy', 'wild', 'mono', 'ivory', 'noir', 'sand', 'sea', 'pop', 'dusk', 'vow', 'grove', 'folio', 'golden', 'mm35', 'manor', 'matinee', 'signal', 'nocturne', 'super8', 'cutroom', 'velvet', 'coastline', 'pair', 'almanac', 'citrus', 'hotel', 'canyon', 'north', 'encore'];
 const SITE_GUIDE = 'A designed site is { look, pages }. A page is { slug ("" is the home page), title, in_menu, blocks }. A block is { type, layout, ...fields }. site_get shows the fields each block uses today; keep that shape. Types: ' + SITE_KINDS.join(', ') + '. Common fields: kick, title, intro, text, button, headline, sub, note, items (a list of small objects, shaped like the ones already there). Films and reels take YouTube or Vimeo links only. Set "off": true on a block to hide it. Layouts depend on the look; keep the layout a block already has unless asked. Looks: ' + SITE_LOOK_IDS.join(', ') + '. Photos can only be added by the owner in Elevate (click a photo on the Website page); a block you save keeps the photos it had. Never invent reviews, numbers or press names: ask the owner for real ones. A "free" block is a canvas where every piece is placed by hand: { type: "free", h, mh (height on computers, on a 1200-wide canvas, and on phones, 390 wide), bg, els: [...] }. A piece is { id (short, unique), t: text|img|btn|box|video|gal|form|menu|icon, d: {x,y,w,h} for computers, m: {x,y,w,h} for phones, z, text, role (h1, h2, h3 or empty), fs and mfs (text size on each), f (a Google Font name), wt, al (left, center, right), lh, ls, c (a #hex color, or @ink, @bg, @accent to follow the site\'s colors), link (a page slug, #section-id, https, mailto or tel), r (rounded corners), rot, o (0 to 100) }. Keep the src and photos values of pieces that already have them. Lay out both d and m. For anything the designed site cannot do, write free code with site_code_write and switch with site_set_mode.';
 const siteDraft = () => { let s = S.settings.siteDraft; if (!s) s = S.settings.siteDraft = JSON.parse(JSON.stringify(S.settings.site || {})); if (!Array.isArray(s.pages) || !s.pages.length) return null; return s; };
 const siteClean = (v, depth) => { if (v == null || typeof v === 'boolean' || typeof v === 'number') return v; if (typeof v === 'string') return v.slice(0, 4000); if (depth > 4) return undefined; if (Array.isArray(v)) return v.slice(0, 200).map(x => siteClean(x, depth + 1)).filter(x => x !== undefined); if (typeof v === 'object') { const o = {}; Object.keys(v).slice(0, 60).forEach(k => { if (/^[a-zA-Z][\w]{0,30}$/.test(k)) { const c = siteClean(v[k], depth + 1); if (c !== undefined) o[k] = c; } }); return o; } return undefined; };
@@ -3312,7 +3373,9 @@ function composioEvent(a) {
 
   var PORTAL_BASE = __h.base, STUDIO_SLUG = __h.slug, STUDIO_ID = __h.id; var mkToken = () => __h.mk(); save = () => {}; var toast = () => {};
   const __X = {
+    "!!(S.settings.social && S.settings.social.aiPhotos)": function (a) { return (!!(S.settings.social && S.settings.social.aiPhotos)); },
     "!!S.settings.availability.blockEventDays && !S.projects.length": function (a) { return (!!S.settings.availability.blockEventDays && !S.projects.length); },
+    "!!S.settings.availability.gcalOn": function (a) { return (!!S.settings.availability.gcalOn); },
     "!!proj(a)": function (a) { return (!!proj(a)); },
     "(S = baseState(), a.samples && addSampleClients(), Object.assign(S.settings.studio, a.who), S.settings.meta.setup = true, EVENTS.length = 0, ensureTokens(mkToken), tick(), EVENTS.length = 0, true)": function (a) { return ((S = baseState(), a.samples && addSampleClients(), Object.assign(S.settings.studio, a.who), S.settings.meta.setup = true, EVENTS.length = 0, ensureTokens(mkToken), tick(), EVENTS.length = 0, true)); },
     "(ensureTokens(mkToken), EVENTS.length = 0, true)": function (a) { return ((ensureTokens(mkToken), EVENTS.length = 0, true)); },
@@ -3347,7 +3410,10 @@ function composioEvent(a) {
     "cartNudge(a)": function (a) { return (cartNudge(a)); },
     "composioEvent(a)": function (a) { return (composioEvent(a)); },
     "crewSlice(a)": function (a) { return (crewSlice(a)); },
+    "dmSync(a)": function (a) { return (dmSync(a)); },
     "dmsOut()": function (a) { return (dmsOut()); },
+    "docPageFor(a)": function (a) { return (docPageFor(a)); },
+    "docPublic(a)": function (a) { return (docPublic(a)); },
     "enrich(EVENTS.splice(0).concat(a))": function (a) { return (enrich(EVENTS.splice(0).concat(a))); },
     "externalCancel({ key: str(a.key, 300), rescheduled: !!a.rescheduled })": function (a) { return (externalCancel({ key: str(a.key, 300), rescheduled: !!a.rescheduled })); },
     "filmOrder(a)": function (a) { return (filmOrder(a)); },
@@ -3402,6 +3468,7 @@ function composioEvent(a) {
     "textsOut()": function (a) { return (textsOut()); },
     "tipPaid(a.p, a.amount, a.ref)": function (a) { return (tipPaid(a.p, a.amount, a.ref)); },
     "tipable(a.t, a.c)": function (a) { return (tipable(a.t, a.c)); },
+    "tipable(a.t, a.c, a.i, a.p)": function (a) { return (tipable(a.t, a.c, a.i, a.p)); },
     "unsubscribeOp(a)": function (a) { return (unsubscribeOp(a)); },
     "vendorNote(a)": function (a) { return (vendorNote(a)); },
     "vendorSlice(a)": function (a) { return (vendorSlice(a)); },
