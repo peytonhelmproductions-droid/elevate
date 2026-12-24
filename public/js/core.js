@@ -5,7 +5,12 @@ const $ = (s, r = document) => r.querySelector(s);
 /* Email text carries a little markup, so one string works as plain text and as a designed email:
    **bold**, *italic*, __underline__, a line starting with "> " (a quote), [words](https://link), ![description](https://image).
    The server sends both forms (src/worker.js, sendOne). Only https images and http(s) or mailto links are let through. */
+/* Font, size and colour inside a text: {f:Georgia;s:14;c:#aa0000}words{/}. The three marks are the only ones read; anything else in braces stays as typed. */
+const FMT_RX = /\{((?:[fsc]:[\w ,#-]{1,40};?){1,3})\}|\{\/\}/g, FMT_FONTS = ['Arial', 'Helvetica', 'Verdana', 'Trebuchet MS', 'Georgia', 'Times New Roman', 'Garamond', 'Palatino', 'Courier New', 'Brush Script MT'];
+function fmtMarks(s) { let open = 0; const out = s.replace(FMT_RX, (m, x) => { if (!x) { if (!open) return ''; open--; return '</span></font>'; } const o = {}; x.split(';').forEach(y => { const i = y.indexOf(':'); if (i > 0) o[y.slice(0, i)] = y.slice(i + 1).trim(); }); const f = FMT_FONTS.includes(o.f) ? o.f : '', z = Math.round(Number(o.s) || 0), c = /^#[0-9a-f]{6}$/i.test(o.c || '') ? o.c : ''; open++; return `<font${f ? ` face="${f}"` : ''}${c ? ` color="${c}"` : ''}><span${z >= 8 && z <= 72 ? ` data-fs="${z}" style="font-size:${z}px"` : ''}>`; }); return out + '</span></font>'.repeat(open); }
+const fmtStrip = t => String(t ?? '').replace(FMT_RX, '').replace(/^(#\+ |## ?|# |~ |- )?\{al:\w+\}/gm, '$1');
 function emailInline(s) {   // s is already HTML-escaped
+  s = fmtMarks(s);
   const keep = [], hold = h => { keep.push(h); return '\u0001' + (keep.length - 1) + '\u0002'; }, url = '(?:(?!&quot;|&#39;|&lt;|&gt;)[^\\s<)\\u0001])+';
   s = s.replace(new RegExp('!\\[([^\\]\\n]*)\\]\\((https:\\/\\/' + url + ')\\)', 'g'), (m, alt, u) => { const w = /^(.*)\|(\d{2,4})$/.exec(alt); return hold(`<img src="${u}" alt="${w ? w[1] : alt}"${w ? ` width="${w[2]}"` : ''} style="max-width:100%;height:auto;border:0">`); });
   s = s.replace(new RegExp('\\[([^\\]\\n]+)\\]\\(((?:https?:\\/\\/|mailto:)' + url + ')\\)', 'g'), (m, t, u) => hold(`<a href="${u}">${t}</a>`));
@@ -18,11 +23,14 @@ function emailHtml(text) {
   const E = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])), out = []; let quote = [];
   const flush = () => { if (quote.length) out.push(`<blockquote style="margin:6px 0;padding:2px 0 2px 12px;border-left:3px solid #c9c9c9;color:#555">${quote.join('<br>')}</blockquote>`); quote = []; };
   String(text ?? '').replace(/[\u0001\u0002]/g, '').replace(/\r\n?/g, '\n').split('\n').forEach(l => { const m = /^>\s?(.*)$/.exec(l); if (m) quote.push(emailInline(E(m[1]))); else { flush(); out.push(emailInline(E(l)) + '<br>'); } });
-  flush(); return out.join('').replace(/(<br>)+$/, '');
+  flush(); const all = out.join('').replace(/(<br>)+$/, ''), at = all.indexOf('{side}'); if (at < 0) return all;
+  // Side by side: the first picture after {side} goes on the left, the words after it on the right. A table, because mail apps ignore anything newer.
+  const rest = all.slice(at + 6).replace(/^(<br>)+/, ''), img = /<img [^>]*>/.exec(rest); if (!img) return all.slice(0, at) + rest;
+  return all.slice(0, at) + `<table cellpadding="0" cellspacing="0" border="0" data-side="1"><tr><td valign="middle" style="padding:0 16px 0 0">${img[0]}</td><td valign="middle">${rest.replace(img[0], '').replace(/^(<br>)+|(<br>)+$/g, '')}</td></tr></table>`;
 }
 // The same email with the markup taken out, for mail apps that show plain text.
 function emailPlain(text) {
-  return String(text ?? '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
+  return fmtStrip(text).replace(/\{side\}\n?/g, '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
     .replace(/\*\*([^*\s](?:[^\n]*?[^*\s])?)\*\*/g, '$1').replace(/__([^_\s](?:[^\n]*?[^_\s])?)__/g, '$1').replace(/\*([^*\s](?:[^\n]*?[^*\s])?)\*/g, '$1');
 }
 /* email-markup:end */
@@ -100,6 +108,8 @@ function applyBrand(asClient) {
   const lum = h => { const n = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4))); return 0.2126 * n[0] + 0.7152 * n[1] + 0.0722 * n[2]; };
   const con = (x, y) => (Math.max(lum(x), lum(y)) + 0.05) / (Math.min(lum(x), lum(y)) + 0.05), set = (k, v) => (v ? st.setProperty(k, v) : st.removeProperty(k));
   const bg = hex(b.bg), sf = hex(b.surface), ink = hex(b.ink), ac = hex(b.accent);
+  // A studio's own page colors: client pages drop the see-through cards and light buttons of the look, which only suit the look's own colors.
+  { const r = document.documentElement; if (onClientPage() && (bg || sf || ink)) r.dataset.branded = '1'; else delete r.dataset.branded; if (ac && (asClient || onClientPage())) { set('--hero', ac); set('--hero-ink', lum(ac) > 0.4 ? '#111111' : '#ffffff'); set('--hero-muted', lum(ac) > 0.4 ? 'rgba(17,17,17,.72)' : 'rgba(255,255,255,.8)'); } else ['--hero', '--hero-ink', '--hero-muted'].forEach(k => st.removeProperty(k)); }
   ['--bg', '--surface', '--ink', '--ink-2', '--muted', '--accent', '--btn-bg', '--accent-ink', '--accent-text', '--accent-soft', '--surface-2', '--font-display', '--font-body'].forEach(k => st.removeProperty(k));
   const css = getComputedStyle(document.documentElement), theme = k => { const v = css.getPropertyValue(k).trim(); return hex(v) || '#ffffff'; };
   set('--bg', bg); set('--surface', sf); if (bg || sf) set('--surface-2', `color-mix(in srgb, ${ink || theme('--ink')} 7%, ${sf || bg})`);
@@ -240,8 +250,26 @@ const stage = id => S.settings.stages.find(s => s.id === id) || S.settings.stage
 const stageIdx = id => S.settings.stages.findIndex(s => s.id === id);
 const stagesOn = () => S.settings.stages.filter(s => !s.off);   // the steps this studio uses, in order
 const signersOf = c => (c.signers && c.signers.length ? c.signers : null);
-const pkg = id => S.packages.find(x => x.id === id);
+// An offer can have a price now and an amount every month after that ("monthly"). pkgMoney says both in one line.
+const pkgMonthly = k => Math.max(0, Number(k && k.monthly) || 0), pkgMoney = k => money(k.price) + (pkgMonthly(k) ? ', then ' + money(pkgMonthly(k)) + ' a month' : '');
+const pkg = id => S.packages.find(x => x.id === id) || (/^cx/.test(id || '') ? S.proposals.flatMap(q => q.custom || []).find(x => x.id === id) : undefined);   // cx…: a price made for one proposal (from form answers), kept on that proposal
+const pkgLines = k => { const d = String((k && k.desc) || '').trim(); return (/\n/.test(d) ? d.split('\n') : k && k.own ? [d] : d.split(/,\s+/)).map(x => x.replace(/^[-•]\s*/, '').trim()).filter(Boolean); };
+const pkgFlat = k => pkgLines(k).join(', ');
 const coupleName = c => c.partnerName ? `${first(c.name)} & ${first(c.partnerName)}` : c.name;
+/* What a lead or project is called on every screen. A name the owner typed (or that came over from another CRM) is shown as it is.
+   A name Elevate made from the contact is drawn the way the business chose (S.settings.naming), so changing that choice, or fixing a
+   contact's name, changes every card at once and nothing has to be renamed. */
+const NAMINGS = [['', 'The names: Mark & Emily'], ['event', "The names and the event: Mark & Emily's Wedding"], ['person', 'The main contact: Mark Ellis']];
+function projAuto(p, c) {
+  if (p.nameOwn) return false; const low = s => String(s || '').toLowerCase().trim(), t = low(p.type); let n = low(p.name); if (!n) return true; if (t && n.endsWith(' ' + t)) n = n.slice(0, -t.length).trim();
+  const own = new Set((low(c.name) + ' ' + low(c.partnerName) + ' & and').split(/\s+/)); return n.split(/\s+/).every(w => own.has(w));
+}
+function projLabel(p) {
+  if (!p) return ''; const c = contactOf(p), n = String(p.name || '').trim(); if (!c.name || c.name === 'Unknown') return n || 'Unknown'; if (!projAuto(p, c)) return n;
+  const k = S.settings.naming || '', pair = coupleName(c), t = String(p.type || ''); if (k === 'person') return c.name; return k === 'event' && t && t !== 'Event' ? `${pair}'s ${t}` : pair;
+}
+// The contact, when the name on the card is not already theirs (a planner, a parent, a business).
+const projWho = p => { const c = contactOf(p), l = projLabel(p).toLowerCase(); return c.name && c.name !== 'Unknown' && !l.includes(first(c.name).toLowerCase()) ? c.name : ''; };
 const activeProjects = () => S.projects.filter(p => p.status === 'active');
 
 /* ---------- capabilities + storage ---------- */

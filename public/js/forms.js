@@ -147,6 +147,7 @@ const CF_CSS = `
 .cf-help{color:var(--cf-muted);font-size:.86em}
 .cf-input{width:100%;font:inherit;color:var(--cf-ftext);background:var(--cf-fbg);border:1px solid var(--cf-fborder);border-radius:var(--cf-radius);padding:.68em .85em;min-height:2.9em;margin:0}
 .cf-req{display:inline-block;text-decoration:none}
+.cf-cal{border:1px solid var(--cf-fborder);border-radius:var(--cf-radius);background:var(--cf-fbg);color:var(--cf-ftext);padding:10px;max-width:320px;width:100%} .cf-cal-top{display:flex;gap:6px;align-items:center;margin-bottom:6px} .cf-cal-top select{flex:1;min-width:0;font:inherit;font-size:.92em;color:inherit;background:var(--cf-fbg);border:1px solid var(--cf-fborder);border-radius:6px;padding:4px} .cf-cal button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;border-radius:6px} .cf-cal-top button{width:34px;height:34px;font-size:1.3em;line-height:1} .cf-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);text-align:center} .cf-cal-grid i{font-style:normal;font-size:.78em;opacity:.65;padding:4px 0} .cf-cal-grid button{height:36px} .cf-cal button:hover{box-shadow:inset 0 0 0 1px var(--cf-accent)} .cf-cal button:focus-visible{outline:2px solid var(--cf-accent)} .cf-cal-grid button.on{background:var(--cf-accent);color:var(--cf-btext,#fff)} .cf-input[data-cal]{cursor:pointer}
 .cf-input,.cf-opt{font-family:var(--cf-afont,inherit);font-size:var(--cf-asize,inherit);font-weight:var(--cf-aweight,inherit);font-style:var(--cf-astyle,inherit)} .cf-input,.cf-opt>span{text-decoration:var(--cf-adeco,none)}
 textarea.cf-input{min-height:7em;resize:vertical}
 select.cf-input{appearance:none;-webkit-appearance:none;padding-right:2.6em;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23808090' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right .95em center;background-size:12px 8px}
@@ -161,6 +162,7 @@ select.cf-input{appearance:none;-webkit-appearance:none;padding-right:2.6em;back
 .cf-hr{border:0;border-top:1px solid var(--cf-fborder);margin:.3em 0;width:100%}
 .cf-img{max-width:100%;height:auto;border-radius:var(--cf-radius);display:block}
 .cf-pg{display:contents} .cf-pg[hidden]{display:none} .cf-back{font:inherit;cursor:pointer;background:none;border:1px solid var(--cf-fborder);color:var(--cf-text);border-radius:var(--cf-bradius);padding:var(--cf-bpad);margin-right:.6em} .cf-brk{display:block;border-top:2px dashed var(--cf-fborder);padding-top:.5em;text-align:center}
+.cf-total{grid-column:1/-1;display:flex;justify-content:space-between;align-items:baseline;padding:14px 0 2px;border-top:1px solid var(--cf-line,currentColor)} .cf-total b{font-size:1.5em;font-variant-numeric:tabular-nums} .cf-pr{margin-left:auto;padding-left:12px;font-weight:600;font-variant-numeric:tabular-nums}
 .cf-actions{grid-column:1/-1;display:flex;justify-content:var(--cf-bjust);margin-top:.4em}
 .cf-btn{font:inherit;font-weight:650;cursor:pointer;border:0;background:var(--cf-bbg);color:var(--cf-btext);border-radius:var(--cf-bradius);padding:var(--cf-bpad);width:var(--cf-bwidth);min-height:2.9em}
 .cf-btn:hover{filter:brightness(.93)} .cf-btn[disabled]{opacity:.6;cursor:default}
@@ -218,21 +220,27 @@ function cfFieldHTML(fl, val, opt) {
   if (fl.type === 'divider') return wrap('<hr class="cf-hr">');
   if (fl.type === 'image') return wrap(cfUrl(fl.src) ? `<img class="cf-img" src="${cfEsc(cfUrl(fl.src))}" alt="${cfEsc(fl.label)}">` : (o.pick ? '<span class="cf-help">Image: add its address</span>' : ''));
   if (fl.type === 'textarea') return wrap(`${label}<textarea class="cf-input" id="${id}" name="${id}"${ph}${req}>${cfEsc(v)}</textarea>${help}`);
-  if (fl.type === 'select') return wrap(`${label}<select class="cf-input" id="${id}" name="${id}"${req}><option value="">${cfEsc(fl.placeholder || 'Choose one')}</option>${(fl.options || []).map(x => `<option value="${cfEsc(x)}"${String(x) === String(v) ? ' selected' : ''}>${cfEsc(x)}</option>`).join('')}</select>${help}`);
+  if (fl.type === 'select') return wrap(`${label}<select class="cf-input" id="${id}" name="${id}"${req}><option value="">${cfEsc(fl.placeholder || 'Choose one')}</option>${(fl.options || []).map(x => `<option value="${cfEsc(x)}"${String(x) === String(v) ? ' selected' : ''}>${cfEsc(x)}${fl.priced && Number((fl.prices || [])[(fl.options || []).indexOf(x)]) && cfShows(o.cfForm || {}) ? ' (' + cfEsc(cfMoney(fl.prices[(fl.options || []).indexOf(x)], o.cfForm)) + ')' : ''}</option>`).join('')}</select>${help}`);
   if (fl.type === 'radio' || fl.type === 'checks') {
     const multi = fl.type === 'checks', picked = multi ? String(v).split(', ') : [String(v)];
-    return wrap(`<legend class="cf-label"${o.cfNum ? ` data-n="${o.cfNum}"` : ''}>${cfEsc(fl.label)}${star}</legend><div class="cf-opts ${cfOptClass(cfOptLook(o.cfForm, fl, o.cfSteps))}"${multi && fl.required ? ' data-need="1"' : ''}>${(fl.options || []).map((x, i) => `<label class="cf-opt"><input type="${multi ? 'checkbox' : 'radio'}" name="${id}" id="${id}${i ? '_' + i : ''}" value="${cfEsc(x)}"${picked.includes(String(x)) ? ' checked' : ''}${!multi && fl.required ? ' required' : ''}><span>${cfEsc(x)}</span></label>`).join('')}</div>${help}`, 'fieldset');
+    return wrap(`<legend class="cf-label"${o.cfNum ? ` data-n="${o.cfNum}"` : ''}>${cfEsc(fl.label)}${star}</legend><div class="cf-opts ${cfOptClass(cfOptLook(o.cfForm, fl, o.cfSteps))}"${multi && fl.required ? ' data-need="1"' : ''}>${(fl.options || []).map((x, i) => `<label class="cf-opt"><input type="${multi ? 'checkbox' : 'radio'}" name="${id}" id="${id}${i ? '_' + i : ''}" value="${cfEsc(x)}"${picked.includes(String(x)) ? ' checked' : ''}${!multi && fl.required ? ' required' : ''}><span>${cfEsc(x)}</span>${fl.priced && Number((fl.prices || [])[i]) && cfShows(o.cfForm || {}) ? `<b class="cf-pr">${cfEsc(cfMoney(fl.prices[i], o.cfForm))}</b>` : ''}</label>`).join('')}</div>${help}`, 'fieldset');
   }
   if (fl.type === 'checkbox') { const one = `<label class="cf-opt"><input type="checkbox" id="${id}" name="${id}" value="Yes"${v ? ' checked' : ''}${req}><span>${cfEsc(fl.label)}${star}</span></label>`, L = cfOptLook(o.cfForm, null, o.cfSteps);
     return wrap(`${L.look === 'box' ? `<div class="cf-opts cf-o-box${L.dot ? '' : ' cf-o-nodot'}">${one}</div>` : one}${help}`); }   // a lone tick box follows the form's boxes, never its buttons
   const type = { email: 'email', phone: 'tel', date: 'date', number: 'number' }[fl.type] || 'text';
-  return wrap(`${label}<input class="cf-input" id="${id}" name="${id}" type="${type}" value="${cfEsc(v)}"${ph}${req}${fl.type === 'email' ? ' autocomplete="email"' : fl.type === 'phone' ? ' autocomplete="tel"' : ''}>${help}`);
+  return wrap(`${label}<input class="cf-input" id="${id}" name="${id}" type="${type}" value="${cfEsc(v)}"${type === 'date' && (o.cfForm || {}).pickDate ? ' data-cal="1"' : ''}${ph}${req}${fl.type === 'email' ? ' autocomplete="email"' : fl.type === 'phone' ? ' autocomplete="tel"' : ''}>${help}`);
 }
 const cfFieldsHTML = (form, answers, opt) => { const o = opt || {}; opt = Object.assign({}, o, { cfForm: form, cfSteps: cfIsSteps(form, o), cfCols: cfCols(form) }); if (opt.cfCols > 1) { opt.cfEnds = new Set(); cfPages(form).forEach(pg => cfRowEnds(pg, opt.cfCols).forEach(x => opt.cfEnds.add(x))); } if (!o.paged) return (form.fields || []).map(fl => cfFieldHTML(fl, (answers || {})[fl.id], opt)).join('');
   let num = 0; if (cfIsSteps(form, o)) return cfSteps(form).map((sts, i) => `<div class="cf-pg" data-pg="${i}"${i ? ' hidden' : ''}>${sts.map((grp, j) => `<div class="cf-st${!i && !j ? ' cf-in' : ''}" data-st="${j}"${j ? ' hidden' : ''}>${grp.map(fl => cfFieldHTML(Object.assign({}, fl, { width: '' }), (answers || {})[fl.id], Object.assign({}, opt, { cfNum: CF_LAYOUT.includes(fl.type) || fl.type === 'hidden' ? 0 : ++num }))).join('')}</div>`).join('')}</div>`).join('');
   return cfPages(form).map((pg, i) => `<div class="cf-pg" data-pg="${i}"${i ? ' hidden' : ''}>${pg.map(fl => cfFieldHTML(fl, (answers || {})[fl.id], opt)).join('')}</div>`).join(''); };   // one page at a time on a live form
 
 /* The whole form: logo, title, intro, fields and button. */
+// What the picked answers add up to. Each choice can carry a price (fl.priced, fl.prices, in the order of the choices).
+const cfHasPrices = form => (form.fields || []).some(fl => fl.priced && (fl.prices || []).some(n => Number(n)));
+const cfCur = form => form.cur || (typeof moneySign === 'function' && typeof S === 'object' && S.settings ? moneySign() : '$');
+const cfMoney = (n, form) => cfCur(form) + (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+function cfTotal(form, a) { let n = 0; (form.fields || []).forEach(fl => { if (!fl.priced) return; const v = String((a || {})[fl.id] || ''); if (!v) return; if (fl.type === 'checkbox') { n += Number((fl.prices || [])[0]) || 0; return; } const l = fl.type === 'checks' ? v.split(', ') : [v]; (fl.options || []).forEach((o, i) => { if (l.includes(o)) n += Number((fl.prices || [])[i]) || 0; }); }); return Math.round(n * 100) / 100; }
+const cfShows = form => form.showPrices !== false && cfHasPrices(form);
 function cfHTML(form, opt) {
   const o = opt || {}, st = cfStyle(form, o.look), logo = cfUrl(st.logo);
   const calNext = ['gate', 'after'].includes(cfBooking(form, o));   // a calendar follows the last question: the button says so
@@ -242,6 +250,7 @@ function cfHTML(form, opt) {
     <form class="cf-form" data-form="${cfEsc(o.formAttr || 'pub.form')}" novalidate><div class="cf-grid${cfCols(form) > 1 ? ' cf-q' + cfCols(form) : ''}">${cfFieldsHTML(form, o.answers, o) || (o.pick ? '<div class="cf-empty">Add a field to get started.</div>' : '')}
       <div class="cf-hp" aria-hidden="true"><label>Leave this empty<input name="website_url" tabindex="-1" autocomplete="off"></label></div>
       <div class="cf-error" role="alert" hidden></div>
+      ${cfShows(form) ? `<div class="cf-total" aria-live="polite"><span>Total so far</span><b>${cfEsc(cfMoney(cfTotal(form, o.answers), form))}</b></div>` : ''}
       <div class="cf-actions">${o.paged ? '<button class="cf-back" type="button" hidden>Back</button>' : ''}<button class="cf-btn btn primary" type="submit" data-send="${cfEsc(label)}">${cfEsc(many ? 'Next' : label)}</button>${steps ? '<span class="cf-hint">or press Enter</span>' : ''}</div></div></form></div></div>`;
 }
 // The screen someone sees when their answer ends the form early. Nothing was sent.
@@ -282,6 +291,26 @@ function cfParams(search, extra) {
 
 /* Puts a form on the page. With { shadow: true } it lives in its own box, so its design and custom CSS cannot leak into
    the page around it. onSubmit(answers, honeypot) may return a promise; resolve to { thanks } or throw an Error. */
+/* A small calendar under a date question, for forms with "open a calendar" switched on (form.pickDate). It is our own because a
+   browser will not open its built-in one from inside a frame on another website, which is where most forms live. Typing the date
+   still works. On a phone the phone's own date wheel opens by itself, so nothing is drawn there. */
+const CF_MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], cfPad = n => String(n).padStart(2, '0');
+function cfCalendar(root, moved) {
+  if (root.__cal) return; root.__cal = true; let at = null, box = null, inp = null;
+  const shut = () => { if (box) box.remove(); box = inp = null; moved(); }, val = () => (/^(\d{4})-(\d\d)-(\d\d)$/.exec(inp.value) || []).slice(1).map(Number);
+  const draw = () => {
+    const [y, m] = at, on = val(), now = new Date(), lead = new Date(y, m - 1, 1).getDay(), n = new Date(y, m, 0).getDate(), ys = []; for (let i = Math.min(now.getFullYear(), y); i <= Math.max(now.getFullYear() + 6, y); i++) ys.push(i);
+    box.innerHTML = `<div class="cf-cal-top"><button type="button" data-by="-1" aria-label="Month before">\u2039</button><select aria-label="Month" data-k="m">${CF_MON.map((x, i) => `<option value="${i + 1}"${i + 1 === m ? ' selected' : ''}>${x}</option>`).join('')}</select><select aria-label="Year" data-k="y">${ys.map(x => `<option${x === y ? ' selected' : ''}>${x}</option>`).join('')}</select><button type="button" data-by="1" aria-label="Month after">\u203a</button></div><div class="cf-cal-grid">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<i aria-hidden="true">${x}</i>`).join('')}${'<span></span>'.repeat(lead)}${Array.from({ length: n }, (_, i) => { const d = i + 1, me = on[0] === y && on[1] === m && on[2] === d; return `<button type="button" data-d="${d}" aria-label="${CF_MON[m - 1]} ${d}, ${y}"${me ? ' class="on" aria-pressed="true"' : ''}>${d}</button>`; }).join('')}</div>`; moved();
+  };
+  const open = el => { if (inp === el) return; if (box) box.remove(); inp = el; const v = val(), now = new Date(); at = v.length && v[0] > 1900 ? [v[0], v[1]] : [now.getFullYear(), now.getMonth() + 1]; box = document.createElement('div'); box.className = 'cf-cal'; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Calendar'); el.insertAdjacentElement('afterend', box); draw(); };
+  root.addEventListener('click', e => {
+    const t = e.target; if (box && box.contains(t)) { e.preventDefault(); e.stopPropagation(); const b = t.closest('button'); if (!b) return; if (b.dataset.by) { const d = new Date(at[0], at[1] - 1 + Number(b.dataset.by), 1); at = [d.getFullYear(), d.getMonth() + 1]; return draw(); } inp.value = `${at[0]}-${cfPad(at[1])}-${cfPad(Number(b.dataset.d))}`; const el = inp; shut(); ['input', 'change'].forEach(n => el.dispatchEvent(new Event(n, { bubbles: true, composed: true }))); return; }
+    if (t.matches && t.matches('input[data-cal]') && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) return open(t); if (box && !(t.closest && t.closest('label') && t.closest('label').htmlFor === inp.id)) shut();
+  }, true);
+  root.addEventListener('change', e => { if (box && box.contains(e.target)) { e.stopPropagation(); at[e.target.dataset.k === 'm' ? 1 : 0] = Number(e.target.value); draw(); } }, true);
+  root.addEventListener('input', e => { if (box && box.contains(e.target)) return e.stopPropagation(); if (inp && e.target === inp) { const v = val(); if (v.length && v[0] > 1900) { at = [v[0], v[1]]; draw(); } } }, true);
+  root.addEventListener('keydown', e => { if (box && e.key === 'Escape') { e.stopPropagation(); shut(); } });
+}
 function cfMount(host, form, opt) {
   const o = opt || {}, st = cfStyle(form, o.look);
   const root = o.shadow ? (host.shadowRoot || host.attachShadow({ mode: 'open' })) : host;
@@ -298,7 +327,7 @@ function cfMount(host, form, opt) {
   // have typed so far is saved as a lead. It happens once; the finished form is added to the same lead.
   let earlyP = null; const early = async (a, hp) => { if (!form.early || resume || earlyDone || !o.onSubmit || cfBooking(form, o) === 'middle') return; if (!(form.fields || []).some(fl => (fl.type === 'email' || fl.type === 'phone' || fl.type === 'tel') && a[fl.id])) return; earlyDone = true; try { const r = await o.onSubmit(a, hp, { part: true }); resume = (r && r.resume) || ''; } catch (x) { /* the form carries on; everything is sent at the end */ } };
   const steps = cfIsSteps(form, o), groups = steps ? cfSteps(form) : null, book = cfBooking(form, o);
-  draw(cfHTML(form, o));
+  draw(cfHTML(form, o)); if (form.pickDate && (!o.pick)) cfCalendar(root, () => { if (o.onDraw) o.onDraw(root); });
   if (root.__cf) root.removeEventListener('submit', root.__cf.submit), root.removeEventListener('click', root.__cf.click), root.removeEventListener('change', root.__cf.change);
   // The calendar is drawn by the page around the form. True once a time is booked, false if they came back to the questions.
   const calendar = async (f, a, back) => { const btn = f && f.querySelector('.cf-btn'); if (btn) btn.disabled = true; try { return (await o.onCalendar(a, { back: !!back })) !== false; } finally { if (btn) btn.disabled = false; } };
@@ -363,7 +392,8 @@ function cfMount(host, form, opt) {
     if (o.paged && pg < cfPages(form).length - 1) return; const qs = Array.from(f.querySelectorAll('.cf-pg:not([hidden]) .cf-field, .cf-grid > .cf-field')).filter(x => !/cf-t-(hidden|heading|paragraph|image|divider)/.test(x.className) && !x.hidden && x.offsetParent !== null);
     if (!qs.length || qs[qs.length - 1] !== t.closest('.cf-field')) return; const a = cfRead(f, form); if (cfMissing(form, a, o.paged ? pg : null).length) return;
     setTimeout(() => { if (!busy && f.isConnected && f.requestSubmit) f.requestSubmit(); }, 350); };
-  const change = e => { const t0 = e.target; if (t0 && (t0.type === 'radio' || t0.type === 'checkbox') && t0.closest) sel(t0.closest('.cf-field')); if (o.pick) return; if (!steps) return lastPick(e); const t = e.target; if (!t || !t.closest || !(t.type === 'radio' || t.tagName === 'SELECT') || !t.value) return; const f = t.closest('form.cf-form'), box = t.closest('.cf-st'); if (!f || !box || box.querySelectorAll('.cf-field:not(.cf-t-hidden):not(.cf-t-heading):not(.cf-t-paragraph):not(.cf-t-image):not(.cf-t-divider)').length !== 1) return; setTimeout(() => { if (!box.hidden && f.requestSubmit) f.requestSubmit(); }, 260); };
+  const addUp = f => { const el = f && f.querySelector('.cf-total b'); if (el) el.textContent = cfMoney(cfTotal(form, cfRead(f, form)), form); };
+  const change = e => { const t0 = e.target; if (t0 && t0.closest) addUp(t0.closest('form.cf-form')); if (t0 && (t0.type === 'radio' || t0.type === 'checkbox') && t0.closest) sel(t0.closest('.cf-field')); if (o.pick) return; if (!steps) return lastPick(e); const t = e.target; if (!t || !t.closest || !(t.type === 'radio' || t.tagName === 'SELECT') || !t.value) return; const f = t.closest('form.cf-form'), box = t.closest('.cf-st'); if (!f || !box || box.querySelectorAll('.cf-field:not(.cf-t-hidden):not(.cf-t-heading):not(.cf-t-paragraph):not(.cf-t-image):not(.cf-t-divider)').length !== 1) return; setTimeout(() => { if (!box.hidden && f.requestSubmit) f.requestSubmit(); }, 260); };
   // The full-page look: press A, B, C to pick a choice.
   if (!o.pick && cfIsOpen(form, o, cfStyle(form, o.look))) { const keys = e => { const host = root.host || root; if (!host.isConnected) return document.removeEventListener('keydown', keys); if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || busy || !/^[a-z]$/i.test(e.key || '')) return;
     const at = root.activeElement || document.activeElement; if (at && (at.tagName === 'TEXTAREA' || at.tagName === 'SELECT' || at.isContentEditable || (at.tagName === 'INPUT' && !/^(radio|checkbox)$/.test(at.type)))) return; const out = document.activeElement; if (out && out !== host && out !== document.body && /^(INPUT|TEXTAREA|SELECT)$/.test(out.tagName) && !host.contains(out)) return;

@@ -1,6 +1,16 @@
 'use strict';
 /* Shell, routing, dialogs and small HTML builders shared by every view. */
 const ACT = {}, FORM = {}, CHG = {}, VIEWS = {};
+/* Right after an update a browser can still hold one old file beside the new ones, and a screen then asks for something the old file
+   does not have. Fetch every file fresh and open the page again, at most once in ten minutes. True while that is happening. */
+let HEALING = false;
+function mixedFiles(e) {
+  if (!HOSTED || !/is not defined|is not a function/.test(String(e && e.message))) return false; if (HEALING) return true;
+  try { if (Date.now() - Number(sessionStorage.getItem('healed') || 0) < 6e5) return false; sessionStorage.setItem('healed', String(Date.now())); } catch (x) { return false; }
+  HEALING = true; const files = [...document.querySelectorAll('script[src],link[rel="stylesheet"][href]')].map(x => x.src || x.href).filter(u => u.startsWith(location.origin));
+  const saved = typeof flushNow === 'function' ? Promise.resolve().then(flushNow).catch(() => 0) : Promise.resolve();
+  Promise.race([saved, new Promise(r => setTimeout(r, 8000))]).then(() => Promise.all(files.map(u => fetch(u, { cache: 'reload' }).catch(() => 0)))).then(() => location.reload()); return true;
+}
 const ICON = {
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20H10v-6h4v6h4.5V9.5"/>',
   pipeline: '<rect x="3.5" y="4" width="4.6" height="16" rx="1.4"/><rect x="9.7" y="4" width="4.6" height="11" rx="1.4"/><rect x="15.9" y="4" width="4.6" height="6.5" rx="1.4"/>',
@@ -14,7 +24,7 @@ const icon = k => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" s
 /* Six places. Each one lists the screens inside it, shown as tabs across the top of the page. */
 const NAV = [
   ['home', 'Home', [['dashboard', 'Dashboard'], ['tasks', 'Tasks']]],
-  ['pipeline', 'Pipeline', [['pipeline', 'Pipeline'], ['progress', 'Progress'], ['leads', 'Leads'], ['contacts', 'Contacts'], ['documents', 'Documents'], ['client-view', 'Client portal']]],
+  ['pipeline', 'Pipeline', [['pipeline', 'Pipeline'], ['projects', 'Projects'], ['progress', 'Progress'], ['leads', 'Leads'], ['calls', 'Calls'], ['contacts', 'Contacts'], ['documents', 'Documents'], ['client-view', 'Client portal']]],
   ['calendar', 'Calendar', [['calendar', 'Calendar']]],
   ['messages', 'Messages', [['inbox', 'Emails']]],
   // The section is called Numbers: it opens on the rates and ad costs an owner checks most, with the money pages beside them. Its key stays 'money' (roles and saved menus use it).
@@ -24,8 +34,8 @@ const NAV = [
   ['setup', 'Setup', [['setup-home', 'All setup'], ['customize', 'Customize'], ['connections', 'Integrations'], ['studio-settings', 'Settings']]]
 ];
 if (HOSTED) NAV[NAV.length - 1][2].push(['status', 'Status']);   // version, what is working, backups: only where there is a server
-const ROUTES = NAV.flatMap(g => g[2].map(x => x[0])).concat(['project', 'form-edit', 'proposal-edit', 'workflow-edit', 'autolog', 'gallery-design', 'post-edit', 'doc-design', 'maker']);
-const sectionOf = r => r === 'gallery-design' || r === 'post-edit' ? NAV.find(g => g[0] === 'delivery') || NAV[0] : r === 'project' || r === 'proposal-edit' ? NAV[1] : r === 'form-edit' || r === 'workflow-edit' || r === 'autolog' || r === 'doc-design' || r === 'maker' ? NAV.find(g => g[0] === 'tools') : NAV.find(g => g[2].some(x => x[0] === r)) || NAV[0];
+const ROUTES = NAV.flatMap(g => g[2].map(x => x[0])).concat(['project', 'call', 'form-edit', 'proposal-edit', 'workflow-edit', 'autolog', 'gallery-design', 'post-edit', 'doc-design', 'maker']);
+const sectionOf = r => r === 'gallery-design' || r === 'post-edit' ? NAV.find(g => g[0] === 'delivery') || NAV[0] : r === 'project' || r === 'call' || r === 'proposal-edit' ? NAV[1] : r === 'form-edit' || r === 'workflow-edit' || r === 'autolog' || r === 'doc-design' || r === 'maker' ? NAV.find(g => g[0] === 'tools') : NAV.find(g => g[2].some(x => x[0] === r)) || NAV[0];
 const TAB_ALIAS = { payments: 'files', activity: 'tasks' };
 const tabKey = t => TAB_ALIAS[t] || t;
 
@@ -66,7 +76,7 @@ const ownerChoices = () => { const me = meId(); return (me ? [['me', 'Mine']] : 
 const ownerHit = (id, f) => !f || (f === 'me' ? isMe(id) : f === 'none' ? !id : personKey(id) === f);
 const taskMine = t => !t.who || !meId() || isMe(t.who);
 const opts = (list, val) => list.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(val ?? '') ? 'selected' : ''}>${esc(l)}</option>`; }).join('');
-const fld = (label, name, val = '', o = {}) => `<label class="field ${o.full ? 'full' : ''}"><span>${esc(label)}</span><input id="f-${esc(o.id || name)}" name="${esc(name)}" type="${o.type || 'text'}" value="${esc(val)}" ${o.req ? 'required' : ''} ${o.attrs || ''}>${o.help ? `<small>${esc(o.help)}</small>` : ''}</label>`;
+const fld = (label, name, val = '', o = {}) => `<label class="field ${o.full ? 'full' : ''}"><span>${esc(label)}</span><input id="f-${esc(o.id || name)}" name="${esc(name)}" type="${o.type || 'text'}" value="${esc(val)}" ${o.req ? 'required' : ''} ${o.ph ? `placeholder="${esc(o.ph)}"` : ''} ${o.attrs || ''}>${o.help ? `<small>${esc(o.help)}</small>` : ''}</label>`;
 const sel = (label, name, list, val, o = {}) => `<label class="field ${o.full ? 'full' : ''}"><span>${esc(label)}</span><select id="f-${esc(o.id || name)}" name="${esc(name)}" ${o.attrs || ''}>${o.blank != null ? `<option value="">${esc(o.blank)}</option>` : ''}${opts(list, val)}</select>${o.help ? `<small>${esc(o.help)}</small>` : ''}</label>`;
 const area = (label, name, val = '', o = {}) => `<label class="field ${o.full === false ? '' : 'full'}"><span>${esc(label)}</span><textarea id="f-${esc(o.id || name)}" name="${esc(name)}" ${o.req ? 'required' : ''} style="min-height:${o.h || 90}px" ${o.attrs || ''}>${esc(val)}</textarea>${o.help ? `<small>${esc(o.help)}</small>` : ''}</label>`;
 const chk = (label, name, on, o = {}) => `<label class="check"><input type="checkbox" id="f-${esc(o.id || name)}" name="${esc(name)}" value="${esc(o.value || '1')}" ${on ? 'checked' : ''} ${o.attrs || ''}><span>${label}</span></label>`;
@@ -97,7 +107,7 @@ const ILLO_FOR = { dashboard: 'chart', tasks: 'check', pipeline: 'board', leads:
 const ILLO_TAB = { emails: 'mail', texts: 'chat', files: 'doc', day: 'cal', deliverables: 'check', tasks: 'check' };
 // An empty spot on a page: a small drawing, a title, one line. The drawing follows the page unless one is named.
 const empty = (title, text, kind) => `<div class="empty">${illo(kind || (V.route === 'project' ? ILLO_TAB[V.tab] : ILLO_FOR[V.route]) || 'spark', 96)}<b>${esc(title)}</b>${esc(text || '')}</div>`;
-const projLink = p => p ? `<a href="#project-${p.id}" data-act="go" data-to="project-${p.id}">${esc(p.name)}</a>` : '<span class="muted">No project</span>';
+const projLink = p => p ? `<a href="#project-${p.id}" data-act="go" data-to="project-${p.id}">${esc(projLabel(p))}</a>` : '<span class="muted">No project</span>';
 function formVals(f) {
   const out = {}; const fd = new FormData(f);
   for (const [k, v] of fd.entries()) { if (k.endsWith('[]')) (out[k.slice(0, -2)] = out[k.slice(0, -2)] || []).push(v); else out[k] = typeof v === 'string' ? v.trim() : v; }
@@ -134,7 +144,7 @@ function confirmModal(title, text, act, data = {}, label = 'Confirm') {
 function showCopyModal(filename, data) {
   openModal(filename, `<p class="small muted" style="margin-bottom:8px">Saving files is not available in this view. Copy the contents instead.</p><textarea class="inp" id="copy-area" style="min-height:260px;font:12px/1.4 ui-monospace,monospace" readonly>${esc(data)}</textarea><div class="modal-foot"><button class="btn primary" data-act="copy" data-from="copy-area">Copy</button></div>`, { wide: true, noFocus: true });
 }
-document.addEventListener('input', e => { if (e.target.id !== 'do-find') return; const q = e.target.value.toLowerCase(); e.target.parentNode.querySelectorAll('[data-n]').forEach(b => { b.hidden = !b.dataset.n.includes(q); }); });
+document.addEventListener('input', e => { if (e.target.id !== 'do-find') return; const q = e.target.value.trim().toLowerCase(), box = e.target.parentNode.querySelector('.do-list'); if (box) box.innerHTML = doRows(q, box.dataset.kind); });
 document.addEventListener('focusin', e => { if (e.target.id === 'ds-link') e.target.select(); });
 ACT.copy = d => { const el = d.from ? document.getElementById(d.from) : null; const text = el ? (el.value ?? el.textContent) : d.text; try { navigator.clipboard.writeText(text).then(() => toast('Copied'), () => toast('Copy was blocked. Select the text and copy it by hand.', 'bad')); } catch (e) { toast('Copy was blocked. Select the text and copy it by hand.', 'bad'); } };
 
@@ -142,11 +152,12 @@ ACT.copy = d => { const el = d.from ? document.getElementById(d.from) : null; co
 function parseHash() {
   const h = (location.hash || '').replace(/^#/, '');
   if (h.startsWith('project-') && proj(h.slice(8))) return { route: 'project', id: h.slice(8) };
+  if (/^call-[a-z0-9]{6,40}$/.test(h)) return { route: 'call', id: h.slice(5) };
   const first = !h && S && S.settings && (S.settings.custom || {}).start;   // the studio can choose which page opens first
-  return { route: ROUTES.includes(h) && h !== 'project' ? h : (ROUTES.includes(first) ? first : 'dashboard'), id: null };
+  return { route: ROUTES.includes(h) && h !== 'project' && h !== 'call' ? h : (ROUTES.includes(first) ? first : 'dashboard'), id: null };
 }
 // A page outside this person's role (a role the owner made in Settings, Team) opens Home instead.
-const roleStops = to => typeof roleBlocks === 'function' && roleBlocks(sectionOf(to.startsWith('project-') ? 'project' : to)[0]);
+const roleStops = to => typeof roleBlocks === 'function' && roleBlocks(sectionOf(to.startsWith('project-') ? 'project' : /^call-/.test(to) ? 'call' : to)[0]);
 function go(to, opt) {
   if (roleStops(to)) to = 'dashboard';
   if (V.route === 'project' && V.id) (V.tabMem = V.tabMem || {})[V.id] = V.tab;   // so the Back button returns to the tab that was open
@@ -154,7 +165,7 @@ function go(to, opt) {
   document.body.classList.remove('tools-open');
   const prev = V.route + '|' + V.id;
   if (typeof czReveal === 'function') czReveal(to);   // a page that was switched off comes back the first time it is opened
-  if (to.startsWith('project-')) { V.route = 'project'; V.id = to.slice(8); } else { V.route = to; V.id = null; }
+  if (to.startsWith('project-')) { V.route = 'project'; V.id = to.slice(8); } else if (/^call-[a-z0-9]{6,40}$/.test(to)) { V.route = 'call'; V.id = to.slice(5); } else { V.route = to; V.id = null; }
   V.mode = V.route === 'client-view' ? 'client' : 'studio';
   if (prev !== V.route + '|' + V.id && V.route === 'project') V.tab = V.tabNext || 'overview';
   if (prev !== V.route + '|' + V.id) V.homeIn = true;   // the Home page plays its opening once each time it is opened
@@ -173,6 +184,7 @@ window.addEventListener('hashchange', () => { const r = parseHash(); if (roleSto
 function navCounts() {
   const td = today();
   return {
+    texts: (S.texts || []).filter(t => t.ch !== 'ig' && (t.status === 'draft' || (t.dir === 'in' && !t.read))).length,
     inbox: S.messages.filter(m => (m.dir === 'in' && !m.read) || m.status === 'queued').length,
     tasks: S.tasks.filter(t => !t.done && !t.hidden && t.due && t.due <= td && taskMine(t)).length,
     pipeline: activeProjects().filter(p => isNewStage(p) && !p.firstResponseAt).length
@@ -248,7 +260,7 @@ function render() {
     + (typeof hostedBanners === 'function' ? hostedBanners() : '')
     + (CAP.loadError ? `<div class="banner info">Your saved studio could not be reached, so this session is using this browser only. Reload to try again.</div>` : '');
   let html;
-  try { html = (VIEWS[V.route] || VIEWS.dashboard)(); } catch (e) { console.error(e); html = `<div class="card">${empty('This screen hit a problem', e.message)}</div>`; }
+  try { html = (VIEWS[V.route] || VIEWS.dashboard)(); } catch (e) { console.error(e); html = mixedFiles(e) ? `<div class="card">${empty('Finishing an update', 'One moment. This page reloads by itself.')}</div>` : `<div class="card">${empty('This screen hit a problem', e.message)}</div>`; }
   const top = sub + (typeof pageTip === 'function' && !/<h1>This screen hit/.test(html) ? pageTip(V.route) : '');
   c.innerHTML = (html.includes('<!--subnav-->') ? html.replace('<!--subnav-->', top) : top + html) + (CREDIT.text ? `<div class="foot-credit">${/^https:\/\//.test(CREDIT.url) ? `<a href="${esc(CREDIT.url)}" target="_blank" rel="noopener">${esc(CREDIT.text)}</a>` : esc(CREDIT.text)}</div>` : ''); c.scrollTop = keep;
   const on = c.querySelector('.tracker .on'); if (on) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - (on.parentNode.clientWidth - on.offsetWidth) / 2;
@@ -333,10 +345,12 @@ function doMatch(q) {
 }
 const doBtn = c => `<button data-act="${c[1]}" ${c[2] || 'data-id=""'} class="cmd"><span><b>${esc(c[0])}</b><span class="small muted cmd-how">${esc(c[4])}</span></span><span class="small muted nowrap">Do this</span></button>`;
 // "Send an invoice" needs a client first: pick one, and the right window opens on their page.
-ACT['do.pick'] = d => { const list = S.projects.filter(p => p.status === 'active').sort((x, y) => String(y.updatedAt || y.createdAt || '').localeCompare(String(x.updatedAt || x.createdAt || ''))).slice(0, 60), word = { invoice: 'invoice', proposal: 'proposal', contract: 'contract', note: 'note', call: 'call' }[d.kind] || 'invoice', ask = word === 'note' ? 'Who is the note about?' : word === 'call' ? 'Who did you talk to?' : 'Who is the ' + word + ' for?';
+// Everyone active, newest first; typing looks through all of them, by name or email.
+const doRows = (q, kind) => { const l = S.projects.filter(p => p.status === 'active' && (!q || (String(p.name || '') + ' ' + contactOf(p).name + ' ' + (contactOf(p).email || '')).toLowerCase().includes(q))).sort((x, y) => String(y.updatedAt || y.created || '').localeCompare(String(x.updatedAt || x.created || ''))); return l.slice(0, 40).map(p => `<button type="button" class="item click" data-act="do.for" data-kind="${esc(kind)}" data-id="${p.id}"><div class="grow"><b>${esc(projLabel(p))}</b><div class="small muted">${p.eventDate ? esc(fmtD(p.eventDate)) : esc(stage(p.stage).name)}</div></div></button>`).join('') + (l.length > 40 ? `<p class="small muted" style="padding:8px 12px">${l.length - 40} more. Type a name to find one.</p>` : l.length ? '' : '<p class="small muted" style="padding:8px 12px">Nobody by that name.</p>'); };
+ACT['do.pick'] = d => { const list = S.projects.filter(p => p.status === 'active').slice(0, 1), word = { invoice: 'invoice', proposal: 'proposal', contract: 'contract', note: 'note', call: 'call' }[d.kind] || 'invoice', ask = word === 'note' ? 'Who is the note about?' : word === 'call' ? 'Who did you talk to?' : 'Who is the ' + word + ' for?';
   $('#search-pop')?.classList.add('hide');
   if (!list.length) { toast(word === 'note' || word === 'call' ? 'Add the lead first.' : 'Add the client first, then send the ' + word + ' from their page.'); return ACT['lead.new']({}); }
-  openModal(ask, `<div class="stack"><input class="inp" id="do-find" placeholder="Type a name" aria-label="Find a client" autocomplete="off"><div class="list do-list">${list.map(p => `<button type="button" class="item click" data-act="do.for" data-kind="${word}" data-id="${p.id}" data-n="${esc(String(p.name || '').toLowerCase())}"><div class="grow"><b>${esc(p.name)}</b><div class="small muted">${p.eventDate ? esc(fmtD(p.eventDate)) : 'No date yet'}</div></div></button>`).join('')}</div></div>`); };
+  openModal(ask, `<div class="stack"><input class="inp" id="do-find" placeholder="Type a name" aria-label="Find a client" autocomplete="off"><div class="list do-list" data-kind="${word}">${doRows('', word)}</div></div>`); };
 ACT['do.for'] = d => { closeModal(); go('project-' + d.id); setTimeout(() => { const a = ACT[d.kind + '.new']; if (typeof a === 'function') a({ id: d.id }); }, 80); };
 function cmdMatch(q) { const words = q.replace(/^(go to|open|show)\s+/, '').split(/\s+/).filter(Boolean), dos = doMatch(q), seen = new Set(dos.map(c => c[0])); return dos.map(doBtn).join('') + cmdList().filter(c => !seen.has(c[0]) && words.every(w => c[0].toLowerCase().includes(w))).slice(0, 5).map(cmdBtn).join(''); }
 function searchStart() { const pop = $('#search-pop'), box = $('#search'); if (!pop || !box || document.activeElement !== box) return pop && pop.classList.add('hide'); const all = cmdList(), pick = ['New lead', 'New task'].map(n => all.find(c => c[0] === n)).concat(all.filter(c => c[1] === 'go').slice(0, 3)).filter(Boolean); pop.innerHTML = `<div class="cmd-tip small muted">Type a name to find a client, an email or an invoice. Or type what you want to do, such as "send an invoice".</div>${pick.map(cmdBtn).join('')}`; pop.classList.remove('hide'); }
@@ -383,11 +397,12 @@ const RT_BTNS = [['bold', '<b>B</b>', 'Bold'], ['italic', '<i>I</i>', 'Italic'],
 const RT_DOC = [['bold', '<b>B</b>', 'Bold'], ['italic', '<i>I</i>', 'Italic'], ['underline', '<u>U</u>', 'Underline'], ['blk', 'Title', 'Large title', 'h2'], ['blk', 'Heading', 'Heading', 'h3'], ['blk', 'Subheading', 'Subheading', 'h4'], ['blk', 'Normal', 'Normal text', 'div'], ['blk', 'Small', 'Small print', 'h6'], ['list', '&bull; List', 'Bulleted list']];
 // Details that fill in by themselves ("smart fields") show in an editor as a named chip, never as {{code}}. The saved text still
 // holds the code, so nothing about sending changes: mfHtml draws the chips, rtText writes the code back.
-const MF_NAME = { 'client.firstName': "Client's first name", 'client.lastName': "Client's last name", 'partner.lastName': "Partner's last name", 'client.address': 'Mailing address', 'client.email': "Client's email", 'client.phone': "Client's phone", 'delivery.date': 'Next delivery date', 'appt.name': 'Name of their booking', 'appt.when': 'When their booking is', 'appt.where': 'Where their booking is', 'appt.change': 'Link to change the booking', 'send.link': 'The link being sent', 'sample.work': 'Links to your work', 'client.name': "Client's full name", 'partner.firstName': "Partner's first name", 'partner.name': "Partner's full name", 'client.names': 'Both names', 'event.date': 'Event date', 'event.venue': 'Location', 'date.check': 'Is the date open', 'studio.name': 'Your studio name', 'studio.owner': 'Your name', 'studio.email': 'Your email', 'studio.phone': 'Your phone', 'package.name': 'Package name', 'package.price': 'Package price', 'package.details': 'What the package includes', 'invoice.total': 'Invoice total', 'invoice.balance': 'Balance left', 'invoice.nextDue': 'Next payment date', 'invoice.nextAmount': 'Next payment amount', 'payment.schedule': 'Payment schedule', 'portal.link': 'Their private link', 'scheduler.link': 'Your booking link', today: "Today's date" };
+const MF_NAME = { 'client.firstName': "Client's first name", 'client.lastName': "Client's last name", 'partner.lastName': "Partner's last name", 'client.address': 'Mailing address', 'client.email': "Client's email", 'client.phone': "Client's phone", 'delivery.date': 'Next delivery date', 'appt.name': 'Name of their booking', 'appt.when': 'When their booking is', 'appt.where': 'Where their booking is', 'appt.change': 'Link to change the booking', 'send.link': 'The link being sent', 'sample.work': 'Links to your work', 'client.name': "Client's full name", 'partner.firstName': "Partner's first name", 'partner.name': "Partner's full name", 'partner.email': "Partner's email", 'client.names': 'Both names', 'event.date': 'Event date', 'event.venue': 'Location', 'date.check': 'Is the date open', 'studio.name': 'Your studio name', 'studio.owner': 'Your name', 'studio.email': 'Your email', 'studio.phone': 'Your phone', 'package.name': 'Package name', 'package.price': 'Package price', 'package.details': 'What the package includes', 'invoice.total': 'Invoice total', 'invoice.balance': 'Balance left', 'invoice.nextDue': 'Next payment date', 'invoice.nextAmount': 'Next payment amount', 'payment.schedule': 'Payment schedule', 'portal.link': 'Their private link', 'scheduler.link': 'Your booking link', today: "Today's date" };
 // Text with smart fields shown as their plain names, never as {{codes}}: for anywhere a step or template is only being read.
-const mfName = k => MF_NAME[k] || (/^field\./.test(k) ? (ownFields().find(f => 'field.' + f.id === k) || {}).label : '') || '';
+const dynName = k => { let m = /^event\.(before|after)\.(\d+)\.(days|weeks|months)$/.exec(k); if (m) return `${m[2]} ${m[2] === '1' ? m[3].slice(0, -1) : m[3]} ${m[1]} the event`; m = /^(?:payment\.(\d+|final)|(retainer))\.(amount|due|percent|name)$/.exec(k); if (m) return `${m[2] ? 'Retainer' : m[1] === 'final' ? 'Final payment' : 'Payment ' + m[1]} ${{ amount: 'amount', due: 'due date', percent: 'percent', name: 'name' }[m[3]]}`; m = /^sign\.(\w+)$/.exec(k); if (m) return (typeof SIGN_NAME === 'object' && SIGN_NAME[m[1]]) || ''; m = /^my\.(\w+)$/.exec(k); if (m) { const has = x => (x.blanks || []).find(y => y.id === m[1]), b = (typeof BLK === 'object' && BLK.find(y => y.id === m[1])) || S.contractTpls.map(has).find(Boolean) || S.contracts.map(has).find(Boolean); return b ? b.name || 'Blank' : ''; } return ''; };
+const mfName = k => MF_NAME[k] || dynName(k) || (/^field\./.test(k) ? (ownFields().find(f => 'field.' + f.id === k) || {}).label : '') || '';
 const mfWords = t => esc(t).replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, k) => (mfName(k) ? `<span class="mf">${esc(mfName(k))}</span>` : m));
-const mfChip = f => `<span class="mf" contenteditable="false" data-f="${esc(f)}" title="Fills in by itself for each client">${esc(mfName(f) || f)}</span>`;
+const mfChip = f => `<span class="mf${/^my\./.test(f) ? ' mf-my' : ''}" contenteditable="false" data-f="${esc(f)}" title="${/^my\./.test(f) ? 'Your own blank' : 'Fills in by itself for each client'}">${esc(mfName(f) || f)}</span>`;
 const mfHtml = html => String(html).split(/(<[^>]*>)/).map(part => (part.charAt(0) === '<' ? part : part.replace(/\{\{\s*([A-Za-z][\w.]*)\s*\}\}/g, (m, f) => mfChip(f)))).join('');
 // A one-line box (an email subject) that shows chips too. The real value lives in the hidden input beside it.
 const mfLine = (label, name, val = '', o = {}) => `<div class="field${o.full ? ' full' : ''}"><span>${esc(label)}</span><div class="inp mf-line" contenteditable="true" role="textbox" aria-label="${esc(label)}" data-for="f-${esc(o.id || name)}">${mfHtml(esc(val))}</div><input type="hidden" name="${esc(name)}" id="f-${esc(o.id || name)}" value="${esc(val)}"></div>`;
@@ -403,11 +418,21 @@ ACT['mf.add'] = (d, el) => { const form = el.closest('form') || document, line =
   const boxes = [...form.querySelectorAll('.rt')], box = boxes.find(b => b._last) || boxes.find(b => b._r) || boxes[boxes.length - 1]; if (!box) return; const ed = box.querySelector('.rt-ed'); rtRange(box);
   const sel = window.getSelection(); let r = sel.rangeCount && ed.contains(sel.anchorNode) ? sel.getRangeAt(0) : null; if (!r) { r = document.createRange(); r.selectNodeContents(ed.querySelector('.body') || ed); r.collapse(false); }
   const t = document.createElement('template'); t.innerHTML = mfChip(d.f); const chip = t.content.firstChild, gap = document.createTextNode(' '); r.deleteContents(); r.insertNode(gap); r.insertNode(chip); r.setStartAfter(gap); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); rtRange(box, true); rtSync(box); };
+// Font, size and color, for the words that are selected. The three are the same in contracts, emails and the signature.
+const rtFont = doc => `<select class="rt-sel" data-rt-sel="font" aria-label="Font" title="Font"><option value="">Font</option>${FMT_FONTS.map(f => `<option value="${f}" style="font-family:'${f}'">${f}</option>`).join('')}</select><select class="rt-sel" data-rt-sel="px" aria-label="Text size" title="Text size"><option value="">Size</option>${[10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28, 32, 40, 48].map(n => `<option value="${n}">${n}</option>`).join('')}</select><label class="rt-b rt-color" title="Text color"><span>A</span><input type="color" value="#222222" data-rt-sel="color" aria-label="Text color"></label>${doc ? [['Left', 'M3 5h18M3 10h11M3 15h18M3 20h11'], ['Center', 'M3 5h18M7 10h10M3 15h18M7 20h10'], ['Right', 'M3 5h18M10 10h11M3 15h18M10 20h11'], ['Full', 'M3 5h18M3 10h18M3 15h18M3 20h18']].map(([k, p]) => `<button type="button" class="rt-b" data-rt-do="justify${k}" title="${k === 'Full' ? 'Justify' : 'Align ' + k.toLowerCase()}" aria-label="${k === 'Full' ? 'Justify' : 'Align ' + k.toLowerCase()}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="${p}"/></svg></button>`).join('') : ''}<button type="button" class="rt-b" data-rt-do="plain" title="Take the font, size and color off the selected words">Clear</button>`;
+// The place of the cursor is remembered while a menu or color box is used, so the choice lands on the words that were selected.
+document.addEventListener('selectionchange', () => { const s = window.getSelection(), n = s && s.rangeCount && s.anchorNode, ed = n && (n.nodeType === 1 ? n : n.parentElement) && (n.nodeType === 1 ? n : n.parentElement).closest('.rt-ed'); if (ed) ed.closest('.rt')._r = s.getRangeAt(0).cloneRange(); });
+const rtUse = (el, how) => { const box = el.closest('.rt'), v = el.value; if (!v || !box) return; const ed = box.querySelector('.rt-ed'); if (box._r && box._r.collapsed) { el.value = how === 'color' ? el.value : ''; return toast('Select the words first, then choose.', 'bad'); } rtRange(box); document.execCommand('styleWithCSS', false, false);
+  if (how === 'font') document.execCommand('fontName', false, v); else if (how === 'color') document.execCommand('foreColor', false, v);
+  else { const made = []; document.execCommand('fontSize', false, 7); ed.querySelectorAll('font[size]').forEach(f => { const s = document.createElement('span'); s.dataset.fs = v; s.style.fontSize = v + 'px'; f.querySelectorAll('[data-fs]').forEach(x => x.replaceWith(...x.childNodes)); while (f.firstChild) s.appendChild(f.firstChild); if (f.face || f.color) { f.removeAttribute('size'); f.appendChild(s); } else f.replaceWith(s); made.push(s); }); if (made.length) { const r = document.createRange(), g = window.getSelection(); r.setStartBefore(made[0]); r.setEndAfter(made[made.length - 1]); g.removeAllRanges(); g.addRange(r); } }
+  if (how !== 'color') el.value = ''; rtSync(box); };
+document.addEventListener('change', e => { const h = e.target.dataset && e.target.dataset.rtSel; if (h && h !== 'color') rtUse(e.target, h); });
+document.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.rtSel === 'color') { e.stopPropagation(); rtUse(e.target, 'color'); } });
 const rich = (label, name, val = '', o = {}) => { const id = 'f-' + (o.id || name), img = typeof mailUpload === 'function';
-  if (o.doc) return `<div class="field full rt rt-doc" data-doc="1"><span>${esc(label)}</span><div class="rt-bar">${RT_DOC.map(([k, h, t, b]) => `<button type="button" class="rt-b" data-rt-do="${k}"${b ? ` data-b="${b}"` : ''} title="${t}" aria-label="${t}">${h}</button>`).join('')}<span class="rt-size" hidden></span></div><div class="rt-link" hidden><input type="url"><button type="button" data-rt-do="linkok"></button></div>
+  if (o.doc) return `<div class="field full rt rt-doc" data-doc="1"><span>${esc(label)}</span><div class="rt-bar">${RT_DOC.map(([k, h, t, b]) => `<button type="button" class="rt-b" data-rt-do="${k}"${b ? ` data-b="${b}"` : ''} title="${t}" aria-label="${t}">${h}</button>`).join('')}${rtFont(true)}<span class="rt-size" hidden></span></div><div class="rt-link" hidden><input type="url"><button type="button" data-rt-do="linkok"></button></div>
     <div class="rt-ed doc" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(label)}" style="min-height:${o.h || 300}px"><div class="body">${mfHtml(contractBody(val, true))}</div></div>
     <textarea class="rt-src" id="${esc(id)}" name="${esc(name)}" ${o.req ? 'required' : ''} tabindex="-1" aria-hidden="true">${esc(val)}</textarea>${o.help ? `<small>${esc(o.help)}</small>` : ''}</div>`;
-  return `<div class="field full rt"><span>${esc(label)}</span><div class="rt-bar">${RT_BTNS.filter(b => img || b[0] !== 'image').map(([k, h, t]) => `<button type="button" class="rt-b" data-rt-do="${k}" title="${t}" aria-label="${t}">${h}</button>`).join('')}
+  return `<div class="field full rt"><span>${esc(label)}</span><div class="rt-bar">${RT_BTNS.filter(b => img || b[0] !== 'image').map(([k, h, t]) => `<button type="button" class="rt-b" data-rt-do="${k}" title="${t}" aria-label="${t}">${h}</button>`).join('')}${rtFont(false)}
     <span class="rt-size" hidden><span class="small muted">Image size</span>${[['160', 'Small'], ['320', 'Medium'], ['', 'Full']].map(([w, l]) => `<button type="button" class="rt-b" data-rt-do="size" data-w="${w}">${l}</button>`).join('')}</span></div>
     <div class="rt-link" hidden><input type="url" class="inp" placeholder="https://" aria-label="Link address"><button type="button" class="btn sm" data-rt-do="linkok">Add link</button></div>
     <div class="rt-ed" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(label)}" style="min-height:${o.h || 160}px">${mfHtml(emailHtml(val))}</div>
@@ -421,6 +446,7 @@ function rtText(node, doc) {
     if (tag === 'BR') out += '\n';
     else if (tag === 'SPAN' && n.classList.contains('mf')) out += '{{' + (n.dataset.f || '') + '}}';   // a smart-field chip goes back to its code
     else if (tag === 'IMG') { const src = n.getAttribute('src') || '', w = n.getAttribute('width'); if (/^https:\/\//.test(src)) out += `![${(n.getAttribute('alt') || '').replace(/[\]\[|\n]/g, ' ')}${w ? '|' + parseInt(w, 10) : ''}](${src})`; }
+    else if (tag === 'FONT' || (tag === 'SPAN' && n.dataset.fs)) { const m = [], f = String(n.getAttribute('face') || '').replace(/["']/g, '').split(',')[0].trim(), c = n.getAttribute('color') || '', t = rtText(n); if (FMT_FONTS.includes(f)) m.push('f:' + f); if (n.dataset.fs) m.push('s:' + parseInt(n.dataset.fs, 10)); if (/^#[0-9a-f]{6}$/i.test(c)) m.push('c:' + c); out += m.length && t.trim() ? t.split('\n').map(l => (l.trim() ? `{${m.join(';')}}${l}{/}` : l)).join('\n') : t; }
     else if (tag === 'B' || tag === 'STRONG') wrap(n, '**'); else if (tag === 'I' || tag === 'EM') wrap(n, '*'); else if (tag === 'U') wrap(n, '__');
     else if (tag === 'A') { const href = n.getAttribute('href') || '', t = rtText(n); out += /^(https?:\/\/|mailto:)/.test(href) && t.trim() && t.trim() !== href ? `[${t.trim().replace(/[\]\[\n]/g, ' ')}](${href})` : (t.trim() ? t : href); }
     else if (tag === 'BLOCKQUOTE') block(rtText(n).replace(/\n+$/, '').split('\n').map(l => '> ' + l).join('\n'));
@@ -430,12 +456,12 @@ function rtText(node, doc) {
 }
 // A contract or other document: one line per paragraph. A mark at the start of a line says what kind of line it is
 // ("#+ " title, "# " heading, "## " subheading, "~ " small print, "- " a bullet). contractBody (views-b.js) reads the same marks.
-function rtDocText(root) { const lines = [], inl = n => rtText(n).replace(/\n+/g, ' ').trim(), MARK = { H1: '#+ ', H2: '#+ ', H3: '# ', H4: '## ', H5: '## ', H6: '~ ' };
+function rtDocText(root) { const lines = [], inl = n => rtText(n).replace(/\n+/g, ' ').trim(), AL = n => { const a = (n.style && n.style.textAlign) || n.getAttribute('align') || ''; return /^(center|right|justify)$/.test(a) ? `{al:${a}}` : ''; }, MARK = { H1: '#+ ', H2: '#+ ', H3: '# ', H4: '## ', H5: '## ', H6: '~ ' };
   const walk = node => node.childNodes.forEach(n => { if (n.nodeType === 3) { if (n.textContent.trim()) lines.push(n.textContent.replace(/\u00a0/g, ' ').trim()); return; } if (n.nodeType !== 1) return; const tag = n.tagName;
-    if (tag === 'UL' || tag === 'OL') { n.querySelectorAll(':scope > li').forEach(li => { const t = inl(li); if (t) lines.push('- ' + t); }); }
-    else if (MARK[tag]) { const t = inl(n); if (t) lines.push(MARK[tag] + t); }
+    if (tag === 'UL' || tag === 'OL') { n.querySelectorAll(':scope > li').forEach(li => { const t = inl(li); if (t) lines.push('- ' + AL(li) + t); }); }
+    else if (MARK[tag]) { const t = inl(n); if (t) lines.push(MARK[tag] + AL(n) + t); }
     else if ((tag === 'DIV' || tag === 'P' || tag === 'BLOCKQUOTE') && n.querySelector('div,p,ul,ol,h1,h2,h3,h4,h5,h6')) walk(n);
-    else if (tag === 'DIV' || tag === 'P' || tag === 'BLOCKQUOTE' || tag === 'LI') { rtText(n).split('\n').forEach(t => { if (t.trim()) lines.push((n.classList.contains('doc-sm') ? '~ ' : '') + t.trim()); }); }
+    else if (tag === 'DIV' || tag === 'P' || tag === 'BLOCKQUOTE' || tag === 'LI') { rtText(n).split('\n').forEach(t => { if (t.trim()) lines.push((n.classList.contains('doc-sm') ? '~ ' : '') + AL(n) + t.trim()); }); }
     else if (tag === 'BR') { /* a break between blocks */ } else { const t = inl(n); if (t) lines.push(t); } });
   walk(root); return lines.join('\n\n').replace(/(^|\n)(- [^\n]*)\n\n(?=- )/g, '$1$2\n'); }
 function rtSync(box) { const ta = box.querySelector('.rt-src'); ta.value = rtText(box.querySelector('.rt-ed'), !!box.dataset.doc).replace(/\n{3,}/g, '\n\n').replace(/\s+$/, ''); ta.dispatchEvent(new Event('input', { bubbles: true })); }
@@ -447,6 +473,8 @@ document.addEventListener('click', e => {
   const img = e.target.tagName === 'IMG' && e.target.closest('.rt-ed'); document.querySelectorAll('.rt').forEach(b => { const on = img && b.contains(img); b._img = on ? e.target : (b.contains(e.target) && e.target.closest('.rt-bar') ? b._img : null); b.querySelector('.rt-size').hidden = !b._img; });
   const btn = e.target.closest('[data-rt-do]'); if (!btn) return; const box = btn.closest('.rt'), ed = box.querySelector('.rt-ed'), act = btn.dataset.rtDo, row = box.querySelector('.rt-link');
   if (act === 'bold' || act === 'italic' || act === 'underline') { ed.focus(); document.execCommand(act); }
+  else if (/^justify/.test(act)) { ed.focus(); document.execCommand('styleWithCSS', false, true); document.execCommand(act); document.execCommand('styleWithCSS', false, false); }
+  else if (act === 'plain') { rtRange(box); document.execCommand('removeFormat'); const s = window.getSelection(); ed.querySelectorAll('[data-fs]').forEach(x => { if (s.containsNode(x, true)) x.replaceWith(...x.childNodes); }); }
   else if (act === 'blk') { ed.focus(); document.execCommand('formatBlock', false, btn.dataset.b); }
   else if (act === 'list') { ed.focus(); document.execCommand('insertUnorderedList'); }
   else if (act === 'quote') { ed.focus(); const n = window.getSelection().anchorNode, inside = n && (n.nodeType === 1 ? n : n.parentElement).closest('blockquote'); document.execCommand('formatBlock', false, inside && ed.contains(inside) ? 'div' : 'blockquote'); }
@@ -476,7 +504,7 @@ function searchAll(q) {
   const add = (kind, title, sub, to, tab) => out.push(`<button data-act="go" data-to="${to}"${tab ? ` data-tab="${tab}"` : ''}><span><b>${esc(title)}</b><br><span class="small muted">${esc(sub || '')}</span></span><span class="small muted nowrap">${kind}</span></button>`);
   const who = p => { const c = contactOf(p) || {}, n = String(c.name ? coupleName(c) : '').trim(); return n && !String(p.name || '').toLowerCase().includes(n.toLowerCase()) && !String(p.name || '').toLowerCase().includes(String(c.name).toLowerCase()) ? n : ''; };   // the person, when the lead is named after a business
   const pn = id => { const p = proj(id); return p ? p.name + (who(p) ? ' (' + who(p) + ')' : '') : ''; }, lim = (list, n) => list.slice(0, n);
-  lim(S.projects.filter(p => { const c = contactOf(p); return has(p.name, p.venue, p.city, p.source, p.referrer, p.notes, c.name, c.partnerName, c.email, c.phone, (typeof czFields === 'function' ? czFields().map(f => cfVal(p, f.id)).join(' ') : '')); }), 6).forEach(p => add(p.status === 'lost' ? 'Lost' : p.bookedAt ? 'Client' : 'Lead', p.name, [who(p), stage(p.stage).name, p.venue, contactOf(p).email].filter(Boolean).join(' · '), 'project-' + p.id));
+  lim(S.projects.filter(p => { const c = contactOf(p); return has(p.name, p.venue, p.city, p.source, p.referrer, p.notes, c.name, c.partnerName, c.email, c.phone, (typeof czFields === 'function' ? czFields().map(f => cfVal(p, f.id)).join(' ') : '')); }), 6).forEach(p => add(p.status === 'lost' ? 'Lost' : p.bookedAt ? 'Client' : 'Lead', projLabel(p), [who(p), stage(p.stage).name, p.venue, contactOf(p).email].filter(Boolean).join(' · '), 'project-' + p.id));
   lim(S.contacts.filter(c => has(c.name, c.partnerName, c.email, c.phone) && !S.projects.some(p => p.contactId === c.id)), 3).forEach(c => add('Contact', c.name, c.email, 'contacts'));
   lim(S.messages.filter(m => proj(m.projectId) && has(m.subject, m.body)).sort((a, b) => String(b.ts).localeCompare(String(a.ts))), 4).forEach(m => add('Email', m.subject || '(no subject)', pn(m.projectId) + ' · ' + cut(m.body), 'project-' + m.projectId, 'emails'));
   lim((S.texts || []).filter(t => proj(t.projectId) && has(t.body)).sort((a, b) => String(b.ts).localeCompare(String(a.ts))), 3).forEach(t => add('Text', cut(t.body, 50), pn(t.projectId), 'project-' + t.projectId, 'texts'));
@@ -490,7 +518,7 @@ function searchAll(q) {
   return out.slice(0, 16).join('');
 }
 /* ---------- the + button: the things people start most ---------- */
-const QUICK = [['lead.new', 'New lead', 'Add someone who got in touch'], ['quick.task', 'New task', 'Something to remember'], ['do.pick', 'New proposal', 'Pick the client, then build it', '', 'proposal'], ['do.pick', 'New contract', 'Pick the client, then the wording', '', 'contract'], ['do.pick', 'New invoice', 'Pick the client, then the amount', '', 'invoice'], ['quick.go', 'Book a call', 'Open your scheduler', 'scheduler'], ['quick.claude', 'Ask Claude', 'Have your Claude do it for you']];
+const QUICK = [['lead.new', 'New lead', 'Add someone who got in touch'], ['quick.task', 'New task', 'Something to remember'], ['do.pick', 'New proposal', 'Pick the client, then build it', '', 'proposal'], ['do.pick', 'Send a contract', 'Pick the client, then the contract', '', 'contract'], ['do.pick', 'New invoice', 'Pick the client, then the amount', '', 'invoice'], ['quick.go', 'Book a call', 'Open your scheduler', 'scheduler'], ['calls.rec', 'Record a call', 'Video, transcript and notes in one place'], ['quick.claude', 'Ask Claude', 'Have your Claude do it for you']];
 ACT['quick.open'] = () => openModal('What do you want to add?', `<div class="quick" id="quick">${QUICK.map(q => `<button type="button" class="quick-b" data-act="${q[0]}"${q[3] ? ` data-to="${q[3]}"` : ''}${q[4] ? ` data-kind="${q[4]}"` : ''}><b>${q[1]}</b><span class="small muted">${q[2]}</span></button>`).join('')}</div>`, { noFocus: true });
 ACT['quick.go'] = d => { closeModal(); go(d.to); };
 ACT['quick.task'] = () => openModal('New task', `<form data-form="quick.task"><div class="fgrid">${fld('What needs doing', 'title', '', { req: 1, full: 1 })}${fld('Due', 'due', today(), { type: 'date' })}</div>${foot('Add task')}</form>`);

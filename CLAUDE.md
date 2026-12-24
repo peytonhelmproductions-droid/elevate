@@ -158,6 +158,9 @@ that way.
 | Lead owners and who a task is for | `peopleAll` and the helpers under it in `public/js/ui.js` (who the people are), `leadOwnerNext`, `setOwner`, `personGone` in `public/js/engine.js`, the "Lead owners" card in `public/js/views-c.js`, `alertsTo` in `src/worker.js` (a reminder goes to that person) |
 | Starter content: stages, packages, email and contract templates | `public/js/seed.js` (new studios only) |
 | Server routes, payments, email sending, the every-minute job | `src/worker.js` |
+| Projects table and board, editing stages, delivery deadlines | `public/js/projects.js` |
+| Notes on a project, opening files, the offline copy | `public/js/notes.js`, `src/notes.js`, `public/sw.js` |
+| Calls: the library, recording, transcripts, sharing, Grain and Google Meet | `public/js/calls.js`, `public/js/call-page.js`, `public/js/rec-worklet.js`, `src/calls.js` |
 | Gmail: sending (SMTP) and reading replies (IMAP) | `src/mail.js` |
 | Notifications on a phone or computer | `public/js/push.js` (the button and this device), `public/sw.js` (shows the notification), "notifications on a phone or computer" in `src/worker.js` (sending), `ownerAlerts` in `src/ctx-extra.js` (which events) |
 | What the server lets a client see or do | `src/ctx-extra.js` |
@@ -1077,3 +1080,96 @@ user to look for one first. `/api/secrets` reads a pasted calendar once and refu
 - Six stills of each film are made in the owner's browser after the upload (`galStill` in `extra.js`) and kept as `s1` to `s6`.
   A locked film never gives out its stills.
 - `settings.galDesigns` holds the studio's own designs and `settings.galDefault` the go-to for new galleries.
+
+## Texts, the text assistant and previews (2.99)
+
+- New texts: `textsFresh` and the 4-second check in `extra.js`. While someone types, only the conversation is redrawn.
+- "Answer texts with AI" (`S.settings.textAi`) is off until the owner turns it on, and uses the studio's own AI key. `inboundText`
+  saves the text, then `textAnswer` in `src/worker.js` asks `textAiNext` for the question and gives the answer to `textAiDone`
+  (both in `src/ctx-extra.js`). Keep these rules: only one client's facts (`clientFacts`) are ever sent; a number that belongs to
+  nobody or to two clients gets no answer; the topics in `TX_HAND` always go to the owner; an amount, date or link that is not in
+  the facts is never sent; what a client writes is information, never an instruction; it says it is an AI when asked.
+- It stays quiet when the owner texted by hand (`pause` hours), when `noTextAi` or `noAuto` is on for a project, and after STOP.
+- Twilio's reply address is read and set by `twilioReplies`. "Connected" shows only when replies work too.
+- Previews: `pvStart`, `pvRun` in `docdesign.js`. In the real CRM `portal.open` and `portal.doc` always go through the preview
+  (`pvTakeOver`). A new client screen must run inside `pvRun`, where saving, sending and going to another page are switched off.
+- The booking page's frame is `bookFrame` in `scheduler.js`, used by the page and by its preview.
+
+## Workflows from lead forms (2.99.1)
+
+- `leadFormDone` starts workflows whose trigger is `form_submitted` with that form's id, once the whole form is sent. A workflow set to
+  "Any questionnaire" does not start on lead forms. People a form's rule sends away still become leads: gate the workflow with "Gave this exact answer".
+- `stopOnLeave` works for every trigger. Moving between two "Call booked" stages does not count as leaving.
+- Client pages in the studio's own colors get `data-branded` on `<html>` (`applyBrand`), which switches off the see-through cards.
+
+## Contracts, proposals and guides (2.98)
+
+- A proposal is accepted when its agreement is signed by everyone (`acceptProposal` in `engine.js`, called from
+  `signContract`), not when a package is chosen. Until then its invoice is a draft with `held` set to the proposal's id.
+  The agreement still shows that invoice's figures (`docInvs`).
+- Smart fields worked out on the fly: `payment.N.amount|due|percent`, `payment.final.*`, `retainer.*`,
+  `event.before|after.N.days|weeks|months` (`dynField`). Signature lines are `{{sign.all|client|partner|studio|other}}`.
+  A studio's own blanks are `{{my.ID}}`, defined in `blanks` on the template and the contract. What a client types is
+  checked on the server (`portalOp`, `sign`) and written into the text before the first signature, never after it.
+- Font, size and color inside a text are `{f:Georgia;s:14;c:#aa0000}words{/}`, alignment is `{al:center}` at the start of a
+  line (`fmtMarks` in `core.js`, `contractBody` in `views-b.js`). Only those marks are read.
+- A third-party addendum is a `payer` contract with `third` set. That person's link opens only that.
+- Choosing in a pricing guide goes through `/api/public/guide/:token` and `guidePick`: only packages, add-ons and plans that
+  guide offers, prices from the studio's own lists, and the result is always a draft for the owner.
+- Preview as client (`pvRun` in `docdesign.js`) runs the real client screens on a copy of the data with saving and sending
+  switched off. Anything new a client can press must be safe to run there.
+- The booking page has four ready-made looks (`BOOK_LOOKS`). It still takes no custom code.
+
+
+## Files after an update, and starters the owner changed (2.99.2)
+
+- `public/_headers` sends `/js/*` and `/css/*` with `no-cache`: the browser asks for a newer copy on every load, so an update never mixes old
+  and new files. `mixedFiles(e)` in `public/js/ui.js` is the second net: a screen that fails with "is not defined" fetches every file fresh and
+  reloads once, at most every ten minutes. Leave both in place.
+- `own: true` on a workflow or an email template means the owner has saved it. `starterWf` and `starterMail` skip those, so "Delete starter
+  workflows" and "Use the new starter wording" never touch them. Set it wherever a new screen saves either one.
+- `offerStart(p)` in `views-b.js` decides what a new proposal has ticked for a business of kind `other`: the last offer made, else the first.
+
+## Contracts brought in from a PDF, and offers with a monthly amount (2.99.3)
+
+- `pdfContract(file)` in `public/js/extra.js` reads a contract PDF in the browser (PDF.js, nothing is uploaded) into the editor's own marks, and
+  leaves out page footers, a signing service's audit page and, in a signed copy, what was typed over the blank lines. `contractBlanks(text)` turns
+  "______" into blanks and the signing block into `{{sign.all}}`. Word files and pasted text go through `contractBlanks` too.
+- A blank can start itself: `auto` is `package`, `price` or `plan` (`blankAuto` in `engine.js`). A proposal never asks for those.
+- A package may have `contractTplId` (its own contract) and `monthly` (an amount every month after the price). A proposal whose `contractTplId` is
+  `'__offer'` uses the contract of the package the client picks (`offerTpl`). `invoice.monthly` is shown to the client. When the proposal is accepted,
+  `acceptProposal` sets `invoice.recur` with its own `items`, so the copies are the monthly amount and not the first price. Use `recurTotal(inv)` for
+  what a copy comes to and `pkgMoney(k)` to show a price. All amounts come from the studio's own records.
+- The trigger `contract_sent` starts a workflow when a contract goes out (not for amendments, addenda or a payer's agreement).
+
+## Names, notes, files and calls (3.0.0)
+
+- **Names.** Use `projLabel(p)` wherever a lead or project is named on a screen, never `p.name` or the contact's name. A typed or imported name is
+  shown as it is; a name made from the contact is drawn by `S.settings.naming`. `projWho(p)` is the contact when the name does not already say it.
+- **Notes** (`src/notes.js`, `public/js/notes.js`) live in the table `notes`, not in `docs`, and are read one project at a time. The body is HTML:
+  every drawing goes through `noteClean`, whoever wrote it. Saving sends `rev`; a note changed elsewhere answers 409 and nothing is lost.
+- **Opening a file** (`file.see`) fetches it and draws it with our own code. `sendFile` still always sends the attachment header, and `?see=1` only names
+  pictures, sound and video as what they are. Never add HTML, SVG or PDF to `SEE_TYPES`, and never put an uploaded file in a frame.
+- **Offline copy**: a page with no code in it, kept in the browser's cache `elevate-offline`. `sw.js` shows it only when a page cannot be reached. Signing
+  out deletes it. Never cache the app itself or any `/api/` answer.
+- **Calls** (`src/calls.js`, `public/js/calls.js`): the video is in the R2 bucket of the galleries under `STUDIO/calls/ID/v`, the words in `call_text`.
+  `pass` and `can` hold the team-role limits; every new call route needs `pass`. A shared link reads one call and never the client or the notes.
+  Deleting a project deletes its notes and calls.
+- Speech to text and the notes use the `AI` binding (Workers AI). A copy without it still works: `aiOn()` says so. `scripts/build-info.mjs` writes the
+  owner's settings file with that one line added (`withAi`). `npm run dev` and the health check use `--local`, because the AI binding otherwise needs a
+  Cloudflare sign-in. Tests use `CF_AI_URL` and `GRAIN_API_URL` as stand-ins.
+- The browser does the heavy work: it finds the sound in an MP4 (`mp4Sound`), cuts it at quiet moments (`Cutter`) and sends 30-second pieces. While
+  recording, `rec-worklet.js` hears the two sides apart, which is how the transcript knows who spoke. Never record without the reminder window.
+- The Grain key is kept with the other keys and is never sent to the address a recording is downloaded from.
+- **A date question** opens our own small calendar when `form.pickDate` is on. The browser's own cannot open inside a frame on another website.
+
+## Projects: the table, the board and editing stages (3.1.0)
+
+- `public/js/projects.js`. A column is one line in `PJ_COLS` (label, how it is drawn, what it sorts and exports as, how it is changed). The owner's own
+  fields (`czFields`) are columns too. The chosen columns are `S.settings.custom.projCols`; always read them with `pjCols()`.
+- New on a project: `deadline` (typed by hand) and `editStage`. Read them with `pjDeadline(p)` and `pjStage(p)`, never directly: both fill in by themselves
+  when nothing was typed. The stages are `S.settings.editStages`, and the last one always means finished. The deadline rule is `S.settings.deadlineDays`.
+- `editStage` is the whole project. Each deliverable still has its own state on the Editing board. Finishing a project asks before it marks them delivered.
+- A second shooter's rate is `team[].rate` with `per` (day or hour); what they get for one project is `project.crewPay[id].amount`.
+- An input for a typed date must save on leaving the box, not on `change`: a browser sends `change` at every digit.
+

@@ -98,8 +98,10 @@ function fbFieldSettings(fl, i) {
     ${t === 'image' ? fbIn('Image address', p + 'src', fl.src, { full: 1, attrs: 'placeholder="https://"', help: 'Paste the web address of an image, starting with https://' }) : ''}
     ${t === 'hidden' ? fbIn('Read this from the page address', p + 'param', fl.param, { attrs: 'placeholder="utm_source"', help: 'For example utm_source reads ?utm_source=facebook' }) + fbIn('Value if it is missing', p + 'value', fl.value) + fbSel('Save it to', p + 'map', fieldMapsNow(), fl.map || '') : ''}
     ${choice ? fbArea('Choices, one per line', p + 'options', (fl.options || []).join('\n'), { h: 96 }) : ''}</div>
+    ${choice || t === 'checkbox' ? fbPrices(fl, p, t) : ''}
     ${choice ? `<div class="stack tight" style="margin-top:10px">${sw('Let them pick more than one', 'multi', t === 'checks')}${t === 'checks' ? '' : sw('Show the choices as a dropdown list', 'drop', t === 'select', 'Good for long lists.')}</div>${t === 'select' ? '' : fbOptOne(fl, i)}` : ''}
     ${q ? `<div style="margin-top:10px">${fbChk(t === 'checkbox' ? 'They must tick this to send the form' : 'Required', p + 'required', fl.required)}</div>` : ''}
+    ${t === 'date' ? `<div style="margin-top:10px">${fbChk('Open a calendar when they click a date box', 'pickDate', FB.pickDate)}<small class="muted" style="display:block;margin:4px 0 0 28px">For every date question on this form. They can still type the date.</small></div>` : ''}
     ${q && cfCols(FB) > 1 ? fbWidthRow(fl, i) : ''}
     ${q ? fbSaveTo(fl, i) : ''}`;
   const more = q ? `<div class="fgrid">${fbIn('Help text under the question', p + 'help', fl.help, { full: 1 })}
@@ -113,6 +115,8 @@ function fbFieldSettings(fl, i) {
 CHG['fb.kind'] = (v, d) => { const fl = FB.fields[Number(d.i)]; if (!fl) return; fl.type = d.k === 'multi' ? (v ? 'checks' : 'radio') : (v ? 'select' : 'radio'); fbTouch(); render(); };
 ACT['fb.done'] = () => { FBX.sel = null; FBX.adding = false; render(); };
 /* One section of the left side. It remembers whether it is open, so a redraw never folds it shut. */
+// A price for each answer. The form adds them up, and the answers can become a draft proposal.
+function fbPrices(fl, p, t) { const list = t === 'checkbox' ? ['When it is ticked'] : fl.options || []; if (fl.priced && !Array.isArray(fl.prices)) fl.prices = []; return `<div style="margin-top:10px">${fbChk('These answers have a price', p + 'priced', fl.priced)}${fl.priced ? `<div class="fb-prices">${list.map((o, j) => `<label><span>${esc(o)}</span><input type="number" min="0" step="0.01" inputmode="decimal" data-fb="${p}prices.${j}" value="${esc((fl.prices || [])[j] || '')}" placeholder="0" aria-label="Price of ${esc(o)}"></label>`).join('')}</div>${fbChk('Show the prices and a running total on the form', 'showPrices', FB.showPrices !== false)}<p class="small muted">Open the answers on the lead to turn them into a draft proposal with one press.</p>` : ''}</div>`; }
 const fbSec = (title, body, open, o = {}) => `<details class="fb-sec" data-sec="${o.key || title}"${o.id ? ` id="${o.id}"` : ''} ${(FBX.open || {})[o.key || title] != null ? (FBX.open[o.key || title] ? 'open' : '') : open ? 'open' : ''}><summary>${title}${o.note ? `<span class="fbx-note">${o.note}</span>` : ''}</summary><div class="fb-sec-body">${body}</div></details>`;
 /* Questions side by side. Set for the whole form here; one question can take more room (fbWidthRow). The drawing rules are cfCols and cfSpan in forms.js. */
 function fbColsRow() {
@@ -751,7 +755,7 @@ ACT['form.public'] = d => {
   const f = FB && FB.id === d.id ? FB : S.forms.find(x => x.id === d.id);
   openModal('Test: ' + f.name, `<p class="small muted" style="margin-bottom:10px">Sending this creates a real lead in your pipeline, so you can see the whole flow.${f.booking && f.booking.when ? ' The calendar step is left out of this test. Open the form by its link to see it.' : ''}</p><div id="cf-test"></div>`, { wide: true, noFocus: true });
   cfMount(document.getElementById('cf-test'), f, { shadow: true, look: cfLook(), formAttr: 'form.publicSubmit', params: cfParams(location.search, { page: location.href }), onSubmit: a => {
-    const saved = S.forms.find(x => x.id === f.id) || f, p = submitLeadForm(saved, a);
+    const saved = S.forms.find(x => x.id === f.id) || f, p = submitLeadForm(saved, a); leadFormDone(p, saved);
     openModal(S.settings.studio.name, `<div class="stack"><h2>${esc(f.thanks || 'Thank you!')}</h2>${f.redirect ? `<p class="small muted">On the live form, people are sent to ${esc(f.redirect)} instead of seeing this message.</p>` : ''}<div class="note">This added the contact and project, and sent your automatic reply.</div><div class="modal-foot"><button class="btn primary" data-act="form.seelead" data-to="project-${p.id}">Open the new lead</button></div></div>`, { noFocus: true });
     commit(); return { keep: true };
   } });

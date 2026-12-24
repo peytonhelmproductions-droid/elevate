@@ -109,7 +109,7 @@ function quoteMake(run, s, p) {
 }
 // Marks it sent and emails the client their link. False when it must not go out yet.
 function quoteSend(run, s, p) {
-  const pr = quoteMake(run, s, p); if (!pr || quotePacks({ packageIds: pr.packageIds }, p).some(k => k.example)) return false; if (pr.status !== 'draft') return true;
+  const pr = quoteMake(run, s, p); if (!pr || quotePacks({ packageIds: pr.packageIds }, p).some(k => k.example)) return false; if (pr.status !== 'draft') return true; if (proposalMissing(pr).length) return false;   // its contract has a blank only the owner can fill
   sendProposal(pr); pr.via = 'email'; const t = S.emailTpls.find(x => x.key === 'proposal') || { subject: 'Your proposal is ready', body: 'Hi {{client.firstName}},\n\nYour proposal is ready here: {{portal.link}}\n\n{{studio.owner}}' };
   sendEmail(p, { subject: fill(t.subject, p), body: fill(t.body, p) }, { auto: true, quiet: true }); return true;
 }
@@ -139,7 +139,7 @@ function heldItems() {
   S.runs.forEach(run => { if (run.status !== 'active') return; const p = proj(run.projectId); if (!p || (p.status !== 'active' && !run.onLost)) return; runHeld(run, p, now).forEach(([s, due]) => { if (!STEP_CLIENT[s.type] || stepAsks(s, p)) return; out.push({ k: 'step', id: 'step:' + run.id + ':' + s.id, group: 'Workflows', who: who(p), what: stepText(s).replace(/^Send email: /, 'Email: '), when: due }); }); });
   const rem = S.settings.reminders || {};
   S.invoices.forEach(inv => { if (inv.status === 'draft') return; const p = proj(inv.projectId); if (!live(p)) return;
-    if (inv.recur && inv.recur.next && inv.recur.next <= td) out.push({ k: 'recur', id: 'recur:' + inv.id, group: 'Repeating invoices', who: who(p), what: `Send the next invoice for ${inv.title || inv.number}, ${money(invTotals(inv).total)}`, when: inv.recur.next });
+    if (inv.recur && inv.recur.next && inv.recur.next <= td) out.push({ k: 'recur', id: 'recur:' + inv.id, group: 'Repeating invoices', who: who(p), what: `Send the next invoice for ${inv.recur.title || inv.title || inv.number}, ${money(recurTotal(inv))}`, when: inv.recur.next });
     inv.schedule.forEach(x => { if (x.paidAt || !x.due) return; const dd = dayDiff(x.due, td), auto = p.autopay && p.autopay.on;
       if (auto && x.due <= td && !x.apSkip && (x.apFails || 0) < 3) return out.push({ k: 'charge', id: 'charge:' + inv.id + ':' + x.id, group: 'Automatic card payments', who: who(p), what: `Charge ${money(x.amount)} for ${x.label}`, when: x.due });
       if (!rem.on || (auto && dd >= 0)) return; const kind = dd < -rem.after ? 'late' : dd >= 0 && dd <= rem.before ? 'soon' : ''; if (kind && !(x.rem || {})[kind]) out.push({ k: 'remind', id: 'remind:' + inv.id + ':' + x.id + ':' + kind, group: 'Payment reminders', who: who(p), what: `${kind === 'late' ? 'Overdue' : 'Coming up'}: ${money(x.amount)} for ${x.label}`, when: x.due }); }); });
