@@ -99,6 +99,7 @@ that way.
 | Navigation and page frame | `public/js/ui.js` (`NAV`, `renderShell`, `render`) |
 | Dashboard, pipeline board, leads table, a project's page | `public/js/views-a.js` |
 | Galleries (photo and film delivery) | `src/gallery.js` (server), the "galleries" part of `public/js/extra.js` (studio screens), `public/js/gallery.js` and `public/css/gallery.css` (the client's page) |
+| Upload from Lightroom | `public/lightroom` (the add-on's own files), `public/js/lightroom.js` (the window, the download, finishing photos), `src/lightroom.js` (what the add-on may ask) |
 | Gallery designs (templates and the builder for galleries) | `public/js/galdesign.js` (templates `GDT`, picker, the parts only a gallery has). It runs the website builder (`canvas.js`, `extra.js`) with `SBG` set to a design's id, so a change to the builder reaches both. Drawn for clients by `siteHtml(..., { gallery })` in `src/site.js` |
 | The window that connects Google Calendar | `ACT['gcal.open']` in `public/js/scheduler.js`; `gcalSync` in `src/worker.js` |
 | Documents, invoices, calendar, messages, tasks | `public/js/views-b.js` |
@@ -1199,3 +1200,67 @@ user to look for one first. `/api/secrets` reads a pasted calendar once and refu
 - Versions of an edit share `team_files.stack`; `ver` counts up as each one finishes (`settle`). A version can be cleared (`gone`) to save space: the row
   and its notes stay, the video does not. Clearing a folder by its date does the same for anything with versions. This review is for the team only. Clients
   review films in a gallery, which is separate.
+
+## Upload from Lightroom (3.3.0)
+
+- The add-on in `public/lightroom` is Lua 5.1 for Lightroom Classic only. The browser zips it with a `Connection.lua` holding this address and a new key,
+  so nobody types anything in Lightroom. Never put a real key in `public/lightroom`: those files are public.
+- A key belongs to one person (`lr_keys`, only a fingerprint is kept). It opens `/api/lr/...` and nothing else: names to choose from, and photos the add-on
+  sent itself (`src` is not empty). Keep it that way: no email, price, note or photo added another way. The person's role is checked on every request.
+  Changing a password, signing out everywhere or being removed ends their keys.
+- Sending a photo again (same Lightroom id) replaces it and keeps its place and favorites. `rev` goes up, and picture addresses carry it, so browsers
+  fetch the new one. Any new place that shows gallery photos to clients should add it too.
+- The small copies are made on the photographer's computer (`Sizes.lua`: `sips` on a Mac, `sizes.ps1` on Windows). When that fails, or the gallery has a
+  watermark, the photo waits (`need = 1`) and `lrFinish` makes them the next time the gallery is opened. A photo never shows without its watermark.
+- Nothing removed in Lightroom empties a gallery, except a photo taken out of a published gallery, which goes at the next Publish.
+- After changing the add-on, raise `VERSION` in `Info.lua` and `ADDON` in `src/lightroom.js`. File names go to the shell only through `word()`.
+
+## Final proposals, extra documents and the edit planner (3.4.0)
+
+- **Final proposals** (`final: true` on a proposal; `public/js/final.js`, rules in `engine.js` under "Final proposals"). The invoice is made at once
+  as a draft with `held` set to the proposal's id. The client's page may show it (`portalSlice`), and `payable` still refuses it until the agreement is
+  signed and `acceptProposal` sends it. `finalSend` writes the agreement; `finalBack` takes it back while nothing is signed. The pages' own words and
+  photos are `pr.pg`, the usual ones `settings.finalPages`. A designed proposal can have several pages (`docStyle(...).slugs`, `PD.pgn`).
+- **Extra documents** are contracts with `kind: 'extra'` and `parentId`. A booking counts when `bundleDone(contract)` is true: the contract and every
+  extra one is signed. `who: 'studio'` is only read by the client.
+- **Places to sign** inside the text are `{{sign.here}}`, `{{sign.here.client}}`, `{{sign.here.partner}}` (`spotsFor`). The server refuses a signature
+  that leaves one out, and refuses one made on an older copy of the agreement (`op.at` against `sentAt`).
+- `autopayMust` on an invoice: only a card with automatic payments is accepted. `payable` returns `must` and the checkout route enforces it.
+- **Failed emails**: a document keeps `mailId`; `docFailed(x)` says its email did not go out, and `statusPill` shows it. Never show "Sent" from
+  `sentAt` alone. `mailBroken()` is the last refusal, shown on Home, Status and Integrations.
+- `studioCfg()` carries `sid`. Use `cfg.sid` for anything that needs the studio's id; the `st` object passed to `sendOne` has only a name and email.
+- **Google Calendar**: `gcalCall` sends only fields the service lists today. A booking that failed keeps `gcalBad` and is tried again; it is never
+  marked as skipped for good. `gcalHow()` tells the owner what is missing in Google.
+- **Edit planner** (`public/js/planner.js`): `epPlan()` is the whole schedule, the views only draw it. A job's steps are `p.edit.steps`, kept only once
+  something was changed; before that they come from the list in its settings (`settings.planner`).
+- Ticked choices are read with `optPicks(value, options)`, never `split(', ')`: a choice can have a comma in it.
+- `applyWords` leaves names the owner typed alone (`ownNames`). Client pages use the same words (`applyWords(root, true)`), never inside an agreement.
+- Email buttons are `[button:Words](address)` in the text; `mailBtns` adds the studio's color when the email is made.
+- The Lightroom add-on shows only where `settings.lightroom` is on, until it has been tried in a real Lightroom.
+
+## Questionnaires in the portal, files from clients, deliverables (3.5.0)
+
+- A questionnaire in the portal is drawn by `cfMount` in a box of its own (`pfMount` in `public/js/portal.js`): the form's design, pages and custom CSS
+  show, its custom code never runs there. The box is kept when the page redraws, so typed answers stay.
+- **File upload** questions (`type: 'file'`) work only where `cfMount` is given `onFile`, which is the client portal. Everywhere else they are left out.
+  The file goes to `/api/public/portal/:token/upload`: the link must be that client's, the questionnaire still open (`fileAsk`), the first bytes must
+  match a PDF, photo or Word file, 10 MB at most, 40 files on a project. Kept like every other file and never shown as a page. The answer holds names, split by ` | `.
+- `cfText` turns web addresses in the studio's own text into links. Never use it on what a client typed.
+- A page opened from a form on `/f/` stays inside that page's locked box, so a site with a sign-in may not work from there. In the portal it does.
+- **Finished** starts at the stage with the id `done` (`pjFin`), and everything after it (Archived) is finished too.
+- Deliverables: `dlNames()` is every name ever used, `settings.dlTones` the colors the owner changed.
+- `metaRead` is the only way to read ads: the key goes in a header, and Meta's own words come back in `why`.
+- An email keeps `openLog` (when, and in what app). Mail apps hide where a person is, so no place is kept or shown.
+
+## Several websites for one business (3.6.0)
+
+- The first website is `settings.site` and `settings.siteDraft`, unchanged. The others are `settings.sites[id]` (an object, not a list, so two people
+  or an assistant can work on different sites at once): `{ id, slug, name, showAs, site, siteDraft }`. Read them through `siteBox()` on the Website page
+  and `siteBoxOf(which)` on the server, never `S.settings.siteDraft` directly.
+- Addresses: `/s/<studio>` and `/s/<studio>--<slug>` (`siteBySlug` in `src/site.js`). `siteData().at` is the address name for links and embeds;
+  `slug` stays the studio's own, which the booking page needs.
+- `site_domains.site` says which website a domain shows ('' is the first). One domain for each website. Gallery links prefer the first website's domain.
+- Everything about free code, the draft and Publish holds for each website by itself. A copy or a new website is never published.
+- Assistants: `site_list`, `site_create`, and `site` on every other site tool. Without `site` they work on the main one, as before.
+- Website pages are sent with `Referrer-Policy: strict-origin-when-cross-origin`, because YouTube will not play a video when it cannot see the site it is
+  on (error 153). Everything else keeps `no-referrer`: portal, gallery and document links are private. Every video `<iframe>` carries its own `referrerpolicy`.
