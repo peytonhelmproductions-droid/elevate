@@ -6,13 +6,14 @@ const EVENTS = [], PENDING = [];
 function emit(type, p, data, ctx) { EVENTS.push({ type, projectId: p ? p.id : '', at: nowISO(), data: data || {} }); if (EVENTS.length > 300) EVENTS.splice(0, 100); if (p && EV_TRIGGER[type]) trigger(EV_TRIGGER[type], p, ctx); }
 // Things that happen in the CRM that can also start a workflow.
 const EV_TRIGGER = { 'invoice.sent': 'invoice_sent', 'proposal.accepted': 'proposal_accepted', 'message.received': 'message_received', 'payment.failed': 'payment_failed', 'appointment.cancelled': 'appointment_cancelled', 'appointment.rescheduled': 'appointment_rescheduled' };
+const actConnect = a => (a.type === 'email' && /^Not sent, your email/.test(a.text) && S.settings.email.mode === 'log' ? ' <button type="button" class="btn sm act-fix" data-act="set.open" data-s="email">Connect your email</button>' : '');
 function log(p, type, text, ts) { p.activity = p.activity || []; p.activity.unshift({ ts: ts || nowISO(), type, text }); if (p.activity.length > 80) p.activity.length = 80; }
 
 /* ---------- smart fields ---------- */
 /* A studio that books through Calendly: its Calendly link stands in for the Scheduler link everywhere. Only a calendly.com address is ever used. */
 const calLinkOk = u => /^https:\/\/calendly\.com\/[\w\-.\/?=&%]{1,200}$/.test(u || '');
 const calBooking = () => { const k = (S.settings || {}).calendly || {}; return k.on && calLinkOk(k.url) ? k.url : ''; };
-const SMART_FIELDS = ['client.firstName', 'client.lastName', 'client.name', 'partner.firstName', 'partner.lastName', 'partner.name', 'partner.email', 'client.names', 'client.address', 'client.email', 'client.phone', 'event.date', 'event.venue', 'lead.referrer', 'date.check', 'delivery.date', 'appt.name', 'appt.when', 'appt.where', 'studio.name', 'studio.owner', 'studio.email', 'studio.phone', 'package.name', 'package.price', 'package.details', 'package.addons', 'invoice.items', 'invoice.total', 'invoice.balance', 'invoice.nextDue', 'invoice.nextAmount', 'payment.schedule', 'portal.link', 'scheduler.link', 'sample.work', 'today'];
+const SMART_FIELDS = ['client.firstName', 'client.lastName', 'client.name', 'partner.firstName', 'partner.lastName', 'partner.name', 'partner.email', 'client.names', 'client.fullNames', 'client.address', 'client.email', 'client.phone', 'event.date', 'event.venue', 'lead.referrer', 'date.check', 'delivery.date', 'appt.name', 'appt.when', 'appt.where', 'studio.name', 'studio.owner', 'studio.email', 'studio.phone', 'package.name', 'package.price', 'package.details', 'package.addons', 'invoice.items', 'invoice.total', 'invoice.balance', 'invoice.nextDue', 'invoice.nextAmount', 'payment.schedule', 'portal.link', 'scheduler.link', 'sample.work', 'today'];
 // The studio's own fields (Customize, Your fields) can be written into emails, texts and contracts too, as {{field.ID}}. A date field can also set when a workflow step runs.
 const ownFields = () => ((S && S.settings && S.settings.custom) || {}).fields || [];
 /* Smart fields that are worked out, not listed one by one:
@@ -25,8 +26,10 @@ function dynField(k, p, invs) {
   const m = PAY_RX.exec(k); if (!m) return null; const l = (invs || []).flatMap(i => i.schedule || []), tot = (invs || []).reduce((n, i) => n + invTotals(i).total, 0), x = m[2] ? l[0] : m[1] === 'final' ? l[l.length - 1] : l[Number(m[1]) - 1]; if (!x) return l.length ? '' : 'to be set';
   return m[3] === 'amount' ? money(x.amount) : m[3] === 'due' ? (x.due ? plainDate(x.due) : 'to be set') : m[3] === 'name' ? x.label : (tot ? Math.round(x.amount / tot * 1000) / 10 : 0) + '%';
 }
-// The invoices whose figures a contract writes out: the ones already sent, or else the ones waiting (a chosen proposal's, or a draft).
-const docInvs = p => { const l = S.invoices.filter(i => i.projectId === p.id), on = l.filter(i => i.status !== 'draft'), held = l.filter(i => i.held); return held.length ? held : on.length ? on : l; };
+/* The invoices whose figures a contract writes out. A contract that belongs to a proposal uses that proposal's invoice and no other, so two proposals can be
+   open side by side. Otherwise: the ones already sent, or else a draft, or else the newest one waiting on a proposal. */
+const contractPr = c => { if (!c) return null; const main = c.parentId ? S.contracts.find(x => x.id === c.parentId) : null; return S.proposals.find(x => x.contractId === c.id || (main && x.contractId === main.id) || (c.withProposal && x.id === c.withProposal)) || null; };
+const docInvs = (p, c) => { const pr = contractPr(c), own = pr && S.invoices.find(i => i.id === pr.invoiceId); if (own) return [own]; const l = S.invoices.filter(i => i.projectId === p.id), on = l.filter(i => i.status !== 'draft'), free = l.filter(i => !i.held), held = l.filter(i => i.held); return on.length ? on : free.length ? free : held.slice(-1); };
 const smartFields = () => SMART_FIELDS.concat(ownFields().map(f => 'field.' + f.id));
 const lastName = n => { const w = String(n || '').trim().split(/\s+/); return w.length > 1 ? w[w.length - 1] : ''; };
 const ownVal = (p, f) => { const v = ((f.on === 'contact' ? contactOf(p) : p) || {})[f.id]; return v == null || v === '' ? '' : f.type === 'date' && /^\d{4}-\d{2}-\d{2}/.test(v) ? fmtLong(String(v).slice(0, 10)) : String(v); };
@@ -37,7 +40,7 @@ function wfDate(p, k) { if (!k) return p.eventDate || ''; if (k === 'delivery') 
 const wfDateName = k => (k ? (wfDates().find(d => d[0] === k) || [0, 'a date that was removed'])[1] : 'the event');
 // The booking an email talks about: the next one coming up, or else the last one.
 function apptFor(p) { const l = (S.appts || []).filter(a => a.projectId === p.id && a.status !== 'cancelled').sort((a, b) => a.start.localeCompare(b.start)), now = remindLimit(0); return l.find(a => a.start >= now) || l[l.length - 1] || null; }
-const apptMap = a => (a ? { 'appt.name': a.title, 'appt.when': `${fmtLong(a.start.slice(0, 10))} at ${hm12(hm(a.start.slice(11)))}`, 'appt.where': a.location || 'Details to follow' } : { 'appt.name': 'your booking', 'appt.when': 'a time to be set', 'appt.where': 'Details to follow' });
+const apptMap = a => (a ? { 'appt.name': a.title, 'appt.when': apptSay(a), 'appt.where': a.location || 'Details to follow' } : { 'appt.name': 'your booking', 'appt.when': 'a time to be set', 'appt.where': 'Details to follow' });
 // Everything on the invoice besides the package itself: add-ons, travel, extra hours.
 const addedWords = invs => invs.filter(i => (i.items || []).some(x => x.pkgId)).flatMap(i => i.items).filter(x => !x.pkgId && !x.planAdj && x.desc).map(x => x.desc + (x.qty > 1 ? ` × ${x.qty}` : '')).join(', ');
 function fieldMap(p, extra) {
@@ -47,13 +50,13 @@ function fieldMap(p, extra) {
   const next = invs.flatMap(i => i.schedule).filter(x => !x.paidAt).sort((a, b) => (a.due || '').localeCompare(b.due || ''))[0];
   return Object.assign(apptMap(apptFor(p)), Object.fromEntries(ownFields().map(f => ['field.' + f.id, ownVal(p, f)])), {
     'client.lastName': lastName(c.name), 'partner.lastName': lastName(c.partnerName), 'client.address': c.address || '', 'client.email': c.email || '', 'client.phone': c.phone || '', 'delivery.date': nextDelivery(p) ? fmtLong(nextDelivery(p)) : 'to be confirmed',
-    'client.firstName': first(c.name), 'client.name': c.name, 'partner.firstName': first(c.partnerName), 'partner.name': c.partnerName || '', 'partner.email': c.partnerEmail || (c.partnerName && (c.also || [])[0]) || '', 'client.names': coupleName(c), 'couple': coupleName(c),
+    'client.firstName': first(c.name), 'client.name': c.name, 'partner.firstName': first(c.partnerName), 'partner.name': c.partnerName || '', 'partner.email': c.partnerEmail || (c.partnerName && (c.also || [])[0]) || '', 'client.names': coupleName(c), 'client.fullNames': fullNames(c), 'couple': coupleName(c),
     'event.date': fmtLong(p.eventDate), 'event.venue': p.venue || 'your venue', 'lead.referrer': p.referrer || '', 'date.check': dateCheck(p),
     'studio.name': st.name, 'studio.owner': st.owner, 'studio.email': st.email, 'studio.phone': st.phone,
-    'package.name': pk ? pk.name : 'your package', 'package.price': pk ? pkgMoney(pk) : '', 'package.details': (pk ? pk.desc : '') + (extra && extra.__invs && addedWords(invs) ? (pk && pk.desc ? '. Also included: ' : '') + addedWords(invs) : ''), 'package.addons': addedWords(invs) || 'none', 'invoice.items': invs.flatMap(i => i.items || []).filter(x => x.desc && !x.planAdj).map(x => `${x.desc}${x.qty !== 1 ? ' × ' + x.qty : ''}`).join('\n- '),
+    'package.name': pk ? pk.name : 'your package', 'package.price': pk ? pkgMoney(pk) : '', 'package.details': (pk ? pkgWords(pk) : '') + (extra && extra.__invs && addedWords(invs) ? (pk && pk.desc ? (/\n- /.test(pkgWords(pk)) ? '\n- Also included: ' : '. Also included: ') : '') + addedWords(invs) : ''), 'package.addons': addedWords(invs) || 'none', 'invoice.items': invs.flatMap(i => i.items || []).filter(x => x.desc && !x.planAdj).map(x => `${x.desc}${x.qty !== 1 ? ' × ' + x.qty : ''}`).join('\n- '),
     'invoice.total': money(tot.total), 'invoice.balance': money(tot.balance), 'invoice.nextDue': next ? fmtD(next.due) : 'no payments due', 'invoice.nextAmount': next ? money(next.amount) : money(0),
     'payment.schedule': invs.flatMap(i => i.schedule).map(x => `${x.label}: ${money(x.amount)} due ${fmtD(x.due)}`).concat(invs.filter(i => i.monthly).map(i => `After that: ${money(i.monthly)} every month, month to month`)).join('\n') || 'See invoice',
-    'portal.link': typeof PORTAL_BASE === 'string' && p.portalToken ? PORTAL_BASE + '/p/' + p.portalToken : '[your client portal link]', 'scheduler.link': calBooking() || (typeof PORTAL_BASE === 'string' && typeof STUDIO_SLUG === 'string' ? PORTAL_BASE + '/book/' + STUDIO_SLUG : '[booking link]'), 'sample.work': sampleWork(), 'today': fmtD(today())
+    'portal.link': typeof PORTAL_BASE === 'string' && p.portalToken ? PORTAL_BASE + '/p/' + p.portalToken : '[your client portal link]', 'scheduler.link': calBooking() || (typeof PORTAL_BASE === 'string' && typeof STUDIO_SLUG === 'string' ? PORTAL_BASE + '/book/' + STUDIO_SLUG : '[booking link]'), 'sample.work': sampleWork(), 'today': fmtD(today()), 'file.words': 'Open your page', 'file.link': typeof PORTAL_BASE === 'string' && p.portalToken ? PORTAL_BASE + '/p/' + p.portalToken : ''
   }, extra || {});
 }
 // One sentence for a first reply: whether the date they asked about is free. It checks the events already booked.
@@ -64,8 +67,10 @@ function dateCheck(p) {
   const r = S.settings.replies || {}; return (conflictsFor(p).length ? r.taken || DATE_TAKEN : r.open || DATE_OPEN).split('{{event.date}}').join(fmtLong(p.eventDate)) + ' ';
 }
 // A value with several lines (the payment schedule) takes the alignment and the letters of the line it sits in on every line, not only the first.
-function fillLines(v, at, s) { if (typeof v !== 'string' || !v.includes('\n')) return v; const ls = s.lastIndexOf('\n', at - 1) + 1, before = s.slice(ls, at), al = /^\{al:\w+\}/.exec(before), open = (before.match(/\{(?:[fsc]:[^{}]*)\}|\{\/\}/g) || []).pop(), mk = open && open !== '{/}' ? open : ''; return al || mk ? v.replace(/\n/g, (mk ? '{/}' : '') + '\n' + (al ? al[0] : '') + mk) : v; }
-function fill(text, p, extra) { const m = fieldMap(p, extra); return String(text || '').replace(/\{\{\s*([\w.]+)\s*\}\}/g, (x, k, at, all) => { if (k in m) return fillLines(m[k], at, all); const v = /^(payment|retainer|event)\./.test(k) ? dynField(k, p, m.__invs || S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft')) : null; return v == null ? x : v; }); }
+function fillLines(v, at, s) { if (typeof v !== 'string' || !v.includes('\n')) return v; const ls = s.lastIndexOf('\n', at - 1) + 1, before = s.slice(ls, at); if (/\n- /.test(v)) return (before.replace(/^\{al:\w+\}/, '').trim() ? '\n' : '') + v; const al = /^\{al:\w+\}/.exec(before), open = (before.match(/\{(?:[fsc]:[^{}]*)\}|\{\/\}/g) || []).pop(), mk = open && open !== '{/}' ? open : ''; return al || mk ? v.replace(/\n/g, (mk ? '{/}' : '') + '\n' + (al ? al[0] : '') + mk) : v; }
+// A name that ends in a period (Co., Inc.) at the end of a sentence does not get a second one.
+const noDot = (v, i, s) => (typeof v === 'string' && /\.$/.test(v) && s[i] === '.' && s[i + 1] !== '.' ? v.slice(0, -1) : v);
+function fill(text, p, extra) { const m = fieldMap(p, extra); return String(text || '').replace(/\{\{\s*([\w.]+)\s*\}\}/g, (x, k, at, all) => { if (k in m) return fillLines(noDot(m[k], at + x.length, all), at, all); const v = /^(payment|retainer|event)\./.test(k) ? dynField(k, p, m.__invs || S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft')) : null; return v == null ? x : v; }); }
 
 /* ---------- leads + stages ---------- */
 function upsertContact(d) {
@@ -194,6 +199,14 @@ function stageCallOutcome(p, from, to) {
   else if (rt ? ['taken', 'followup', 'won'].includes(rt) && (!rf || ['call', 'noshow', 'resched', 'cancelled', 'lead'].includes(rf)) : (from === 'consult' || from === 'noshow') && stageIdx(to) > stageIdx('consult')) a.outcome = 'showed';
 }
 /* Studios set up before this stage existed get it added once, right after "Call booked". */
+/* Contracts name people in full. The starter contracts used to say "Mark & Emily", so one that is still word for word the starter is
+   brought up to date once. Anything the owner wrote is left alone: Templates offers the change instead (fullNamesAsk). */
+function ensureFullNames() {
+  const st = S.settings; if (!st || !st.meta || st.meta.fullNames || !(S.contractTpls || []).length || typeof baseState !== 'function') return false;
+  const old = {}; [baseState(), (() => { const o = baseState(); try { otherSetup(o); } catch (e) { /* the wedding ones are enough */ } return o; })()].forEach(b => (b.contractTpls || []).forEach(t => { old[t.body.replace(/\{\{client\.fullNames\}\}/g, '{{client.names}}')] = t.body; }));
+  S.contractTpls.forEach(t => { if (old[t.body] && old[t.body] !== t.body) t.body = old[t.body]; }); st.meta.fullNames = 1; return true;
+}
+const fullNamesLeft = () => (S.settings.meta.fullNames === 2 ? [] : (S.contractTpls || []).filter(t => /\{\{client\.names\}\}/.test(JSON.stringify(t))));
 function ensureStages() {
   const m = S.settings && S.settings.meta, sts = S.settings && S.settings.stages; if (!m || !sts || m.noshowStage) return false;
   m.noshowStage = true; if (sts.some(s => s.id === 'noshow')) return true;
@@ -246,7 +259,7 @@ function briefing() {
 }
 function conflictsFor(p) {
   if (!p.eventDate) return [];
-  return S.projects.filter(o => o.id !== p.id && o.status === 'active' && o.eventDate === p.eventDate && o.bookedAt);
+  return S.projects.filter(o => o.id !== p.id && o.status === 'active' && o.eventDate === p.eventDate && o.bookedAt && !dateLetGo(o));
 }
 function projMoney(p) {
   const invs = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft');
@@ -259,22 +272,74 @@ function projMoney(p) {
 function invTotals(inv) {
   const sub = inv.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.price) || 0), 0);
   const disc = inv.discount ? (inv.discount.type === 'pct' ? sub * inv.discount.value / 100 : Number(inv.discount.value) || 0) : 0;
-  const taxable = Math.max(0, sub - disc), tax = r2(taxable * (Number(inv.taxRate) || 0) / 100), total = r2(taxable + tax);
-  const paid = r2(inv.schedule.filter(x => x.paidAt).reduce((s, x) => s + x.amount, 0));
-  return { sub: r2(sub), disc: r2(disc), tax, total, paid, balance: r2(total - paid) };
+  const taxable = Math.max(0, sub - disc), tax = r2(taxable * (Number(inv.taxRate) || 0) / 100), fees = lateFeesOn(inv), total = r2(taxable + tax + fees);
+  // Money given back comes off what was paid. It does not make the client owe it again: what is still to pay stays as it was.
+  const got = r2(inv.schedule.filter(x => x.paidAt).reduce((s, x) => s + x.amount, 0)), refunded = r2(inv.schedule.reduce((s, x) => s + refunds(x), 0));
+  return { sub: r2(sub), disc: r2(disc), tax, fees, total, paid: r2(got - refunded), refunded, balance: r2(total - got) };
+}
+/* ---------- late fees ----------
+   settings.payments.lateFee = { on, type: 'flat' | 'pct', value, days, from }. The fee is added to the late payment itself (part.lateFee = { amount, at, how }),
+   so the client pays one amount once, and it shows as its own line on the invoice with no tax or discount on it. Once for each payment.
+   Nothing is ever added to: a payment due before the setting was switched on (from), a client with noLateFee, a payment whose fee was taken off
+   (feeOff holds that due date), a client whose card is charged automatically, a payment they said is on its way (a week), or a closed proposal. */
+const lateFeesOn = inv => r2((inv.schedule || []).reduce((s, x) => s + ((x.lateFee && Number(x.lateFee.amount)) || 0), 0));
+function lateFeeCfg() {
+  const x = (S.settings.payments || {}).lateFee || {}, type = x.type === 'pct' ? 'pct' : 'flat', value = Math.min(type === 'pct' ? 50 : 10000, Math.max(0, Number(x.value) || 0));
+  return { on: !!x.on && value > 0, type, value, days: Math.min(365, Math.max(1, Math.round(Number(x.days)) || 5)), from: x.from || '' };
+}
+const lateFeeFor = part => { const c = lateFeeCfg(), base = r2(part.amount - ((part.lateFee || {}).amount || 0)); return r2(c.type === 'pct' ? base * c.value / 100 : c.value); };
+const feeSay = part => (part && part.lateFee ? ` (includes a ${money(part.lateFee.amount)} late fee)` : '');
+// The day a fee would be added to this payment if it is still open then. Empty when none is coming.
+function lateFeeDay(inv, part) {
+  const c = lateFeeCfg(), p = proj(inv.projectId); if (!c.on || !p || p.status !== 'active' || p.noLateFee || inv.status === 'draft' || part.paidAt || part.lateFee || !part.due || !(part.amount > 0) || part.due < c.from || part.feeOff === part.due) return '';
+  return (p.autopay && p.autopay.on) || invShut(inv) ? '' : addDays(part.due, c.days);
+}
+function lateFeeAdd(inv, partId, how) {
+  const part = inv.schedule.find(x => x.id === partId), p = proj(inv.projectId), n = part ? lateFeeFor(part) : 0; if (!part || part.paidAt || part.lateFee || !(n > 0)) return 0;
+  part.amount = r2(part.amount + n); part.lateFee = { amount: n, at: nowISO(), how: how || 'you' }; delete part.feeOff; delete part.feeWas;
+  log(p, 'payment', `Late fee of ${money(n)} added to ${part.label}${how === 'auto' ? ', which was due ' + fmtD(part.due) : ''}`); emit('payment.late_fee', p, { invoice: inv.number, payment: part.label, fee: n, amount: part.amount }); return n;
+}
+function lateFeeOff(inv, partId, why) {
+  const part = inv.schedule.find(x => x.id === partId), n = part && part.lateFee && !part.paidAt ? r2(part.lateFee.amount) : 0; if (!n) return 0;
+  part.amount = Math.max(0, r2(part.amount - n)); delete part.lateFee; part.feeOff = part.due; part.feeWas = n; log(proj(inv.projectId), 'payment', `Late fee of ${money(n)} taken off ${part.label}${why ? ': ' + why : ''}`); return n;
+}
+function lateFees(td) {
+  let changed = false; if (!lateFeeCfg().on) return changed;
+  for (const inv of S.invoices) { if (inv.status === 'draft') continue; for (const part of inv.schedule) {
+    if (part.paidAt || !part.due || part.due >= td) continue; const day = lateFeeDay(inv, part); if (!day || day > td) continue;
+    if ((part.said && dayDiff(td, ymd(new Date(part.said.at))) < 7) || (part.apWait && Date.now() - new Date(part.apWait).getTime() < 2 * 864e5)) continue;   // the money may already be on its way
+    const n = lateFeeAdd(inv, part.id, 'auto'); if (n) { changed = true; autoLog(proj(inv.projectId), `Added a ${money(n)} late fee`, `${part.label} was due ${fmtD(part.due)} and is not paid`, 'money'); } } }
+  return changed;
+}
+// Part of a payment came in: what is left keeps as much of the fee as it can hold, so the invoice still adds up and the fee can still be taken off.
+function lateFeeSplit(part, rest) { if (part.feeOff) rest.feeOff = part.feeOff; const f = part.lateFee; if (!f) return; const on = Math.min(f.amount, rest.amount), left = r2(f.amount - on); rest.lateFee = Object.assign({}, f, { amount: on }); if (left > 0) part.lateFee = Object.assign({}, f, { amount: left }); else delete part.lateFee; }
+/* ---------- refunds ----------
+   Kept on the payment itself: part.refunds = [{ id, amount, at, how, ref, note }]. The payment stays paid, with what was given back beside it. */
+const refunds = part => (part && part.paidAt ? r2((part.refunds || []).reduce((s, r) => s + (Number(r.amount) || 0), 0)) : 0);
+const refundLeft = part => (part && part.paidAt ? r2(part.amount - refunds(part)) : 0);
+function refundPart(invId, partId, amount, o = {}) {
+  const inv = S.invoices.find(x => x.id === invId), part = inv && inv.schedule.find(x => x.id === partId), n = r2(Number(amount) || 0); if (!part || !part.paidAt) return 'That payment is not on this invoice.';
+  if (o.ref && (part.refunds || []).some(r => r.ref === o.ref)) return '';   // the same refund told to us twice counts once
+  if (!(n > 0)) return 'Type how much to give back.'; if (n > refundLeft(part) + 0.004) return `Only ${money(refundLeft(part))} of this payment is left to give back.`;
+  const p = proj(inv.projectId); (part.refunds = part.refunds || []).push({ id: uid('rf'), amount: n, at: o.ts || nowISO(), how: String(o.how || '').slice(0, 60), ref: String(o.ref || '').slice(0, 80), note: String(o.note || '').slice(0, 200) });
+  if (p) { log(p, 'payment', `Refunded ${money(n)}${refundLeft(part) > 0.004 ? ` of ${money(part.amount)}` : ''} for ${part.label}${o.how ? ' (' + o.how + ')' : ''}${o.note ? ': ' + o.note : ''}`); emit('payment.refunded', p, { invoice: inv.number, payment: part.label, amount: n, reference: o.ref || '' }); } return '';
 }
 function invStatus(inv) {
   if (inv.status === 'draft') return 'draft';
   const t = invTotals(inv);
+  if (t.refunded > 0.004 && t.paid <= 0.004 && (!inv.schedule.some(x => !x.paidAt) || (proj(inv.projectId) || {}).status === 'lost')) return 'refunded';
   if (t.total > 0 && t.balance <= 0.004) return 'paid';
   if (inv.schedule.some(x => !x.paidAt && x.due && x.due < today())) return 'overdue';
   if (t.paid > 0) return 'partial';
   return inv.viewedAt ? 'viewed' : 'sent';
 }
 function dueFor(rule, p, base) { const d = dueRaw(rule, p, base); return d < base ? base : d; }
-/* A long plan booked late: payments whose date has already gone by are spread evenly between booking and the next payment still ahead, so two never
-   land on the same day. When nothing is ahead any more (the event is that close), they are due now. */
-function spreadDue(dates, base) { const o = dates.slice(); for (let i = 0; i < o.length; i++) { if (o[i] >= base) continue; if (!i) { o[0] = base; continue; } let j = i; while (j < o.length && o[j] < base) j++; const from = o[i - 1] > base ? o[i - 1] : base, end = o.slice(j).find(d => d > from), span = end ? dayDiff(end, from) : 0; for (let k = i; k < j; k++) o[k] = span ? addDays(from, Math.round(span * (k - i + 1) / (j - i + 1))) : base; i = j - 1; } return o; }
+/* A long plan booked late: once any payment after the first has a date that has already gone by, every payment is spread evenly between the booking
+   and the last due date, so none of them bunch up. When even the last date is past (the event is that close), they are all due now. */
+function spreadDue(dates, base) {
+  const o = dates.slice(), n = o.length; if (!n) return o; if (o[0] < base) o[0] = base; if (!o.slice(1).some(d => d < base)) return o;
+  const span = o[n - 1] > o[0] ? dayDiff(o[n - 1], o[0]) : 0; return o.map((d, i) => (i ? addDays(o[0], Math.round(span * i / (n - 1))) : o[0]));
+}
 function dueRaw(rule, p, base) {
   if (rule.type === 'after_booking') return addDays(base, rule.days || 0);
   if (rule.type === 'months_after') return addMonths(base, rule.months || 0);   // the same day each month, for a plan that runs 6 or 12 months
@@ -300,7 +365,7 @@ const payDated = (inv, x) => !x.undated && !(inv.imp && x.label === 'Paid before
 // Every payment as one line: its day, amount and where it stands. The money chart and the yearly goal read this, here and on the server.
 function moneyLines(bare) {
   const td = today(), now = nowISO(), out = []; S.invoices.forEach(inv => { if (inv.status === 'draft') return; const p = proj(inv.projectId);
-    inv.schedule.forEach(x => { const a = Number(x.amount) || 0; if (!a) return; let d, k; if (x.paidAt) { if (!payDated(inv, x)) return; d = dayOf(x.paidAt); k = 'paid'; } else { if (!p || p.status === 'lost' || !x.due) return; d = x.due; k = x.apWait && x.apWait > now ? 'wait' : d < td ? 'late' : 'next'; }
+    inv.schedule.forEach(x => { const a = Number(x.amount) || 0; if (!a) return; let d, k; if (x.paidAt) { if (!payDated(inv, x)) return; d = dayOf(x.paidAt); k = 'paid'; (x.refunds || []).forEach(r => { const y = { d: dayOf(r.at), a: -r.amount, k: 'paid' }; out.push(bare ? y : Object.assign(y, { who: p ? p.name : '', t: 'Refund: ' + (x.label || ''), inv: inv.id })); }); } else { if (!p || p.status === 'lost' || !x.due) return; d = x.due; k = x.apWait && x.apWait > now ? 'wait' : d < td ? 'late' : 'next'; }
       out.push(bare ? { d, a, k } : { d, a, k, who: p ? p.name : '', t: x.label || '', inv: inv.id }); }); }); return out; }
 let IMPDAY = null;   // the day each import ran, for leads that came in before this was kept track of
 function leadDated(p) {
@@ -310,10 +375,43 @@ function leadDated(p) {
 }
 // Someone by any email they use: their own, or one kept with them (a partner's, a second address).
 const contactByEmail = e => { e = String(e || '').trim().toLowerCase(); return e ? S.contacts.find(x => x.email && x.email.toLowerCase() === e) || S.contacts.find(x => (x.also || []).includes(e)) : undefined; };
+/* Who a booking or an application belongs to. One person can have more than one contact and more than one lead, so every contact with that
+   email is looked at. openLead: their lead that is still open (not booked, not lost), the one with a call coming up first, then the newest.
+   With a pipeline named, a lead that sits in another pipeline of its own is a different offer and is left alone, unless its call is why they are here. */
+const contactsByEmail = e => { e = String(e || '').trim().toLowerCase(); return e ? S.contacts.filter(c => (c.email && c.email.toLowerCase() === e) || (c.also || []).includes(e)) : []; };
+const leadOpen = p => p.status === 'active' && !p.bookedAt && stage(p.stage).kind === 'lead' && stage(p.stage).role !== 'lost';
+const callAhead = p => S.appts.some(a => a.projectId === p.id && a.status !== 'cancelled' && !a.plain && a.start >= remindLimit(0));
+const newestFirst = (x, y) => String(y.created || '').localeCompare(String(x.created || ''));
+function openLead(email, o = {}) {
+  const ids = new Set(contactsByEmail(email).map(c => c.id)); if (!ids.size) return null; const sent = p => S.formSends.some(s => s.projectId === p.id);
+  return S.projects.filter(p => ids.has(p.contactId) && leadOpen(p) && (!o.pipe || !p.pipe || p.pipe === o.pipe || (callAhead(p) && !sent(p)))).sort((x, y) => callAhead(y) - callAhead(x) || newestFirst(x, y))[0] || null;
+}
+// For a booking: a sales call goes to the open lead, a call for clients to the client. Someone with neither gets null.
+function leadForBooking(email, plain) {
+  const ids = new Set(contactsByEmail(email).map(c => c.id)); if (!ids.size) return null; const mine = S.projects.filter(p => ids.has(p.contactId)).sort(newestFirst), live = mine.filter(p => p.status === 'active');
+  return plain ? live.find(p => !leadOpen(p)) || live[0] || mine[0] || null : openLead(email) || live[0] || null;
+}
+/* An imported lead stays quiet (noAuto) so a move from another CRM never emails old leads. When that person applies or books by themselves they are a
+   live lead again, so automation comes on from now. autoFrom: nothing that was already waiting before that moment starts anything. A lead the owner
+   switched off by hand (autoOff) stays off. */
+function wakeLead(p, why) { if (!p || !p.noAuto || !p.imp || p.autoOff) return false; delete p.noAuto; p.autoFrom = nowISO(); log(p, 'workflow', 'Automatic emails and workflows are on again: ' + why); return true; }
+/* What Meta needs to recognise this visitor, kept with the lead so an event sent days later still carries it: address, browser, Meta's own two cookies,
+   the page, and when they came from the ad. Only kept while Meta is connected, never sent to anybody else, and not kept for a browser that asks not to be followed. */
+function webKeep(p, w) {
+  if (!p || !w) return; const o = p.web || {}, s = (v, n) => String(v || '').slice(0, n), fbp = /^fb\.\d\.\d{10,14}\.\d{1,20}$/.test(w.fbp || '') ? w.fbp : o.fbp || '', now = Date.now(), at = Number(w.clk) > 16e11 && Number(w.clk) <= now + 6e4 ? Math.round(Number(w.clk)) : 0;
+  const click = s(w.click || (p.tracking || {}).fbclid, 500).replace(/[^\w.-]/g, ''), fbc = /^fb\.\d\.\d{10,14}\.[\w.-]{8,500}$/.test(w.fbc || '') ? w.fbc : click ? `fb.1.${at || (o.click === click && o.clk) || now}.${click}` : o.fbc || '';
+  p.web = { ip: s(w.ip, 64) || o.ip || '', ua: s(w.ua, 400) || o.ua || '', fbp, fbc, click: click || o.click || '', clk: at || (fbc ? Number(fbc.split('.')[2]) : 0) || 0, url: /^https?:\/\//i.test(w.url || '') ? s(w.url, 500) : o.url || '', at: nowISO() };
+}
+// Event types a booking can be, whichever scheduler it came from. A Calendly booking has only a name, so it is matched by the type's name or its name in Calendly.
+const nameKey = v => String(v || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const typeNamed = (t, title) => { const k = nameKey(title); return !!k && [t.name].concat(String(t.calName || '').split(',')).some(n => nameKey(n) === k); };
+const apptIs = (a, id) => (a.typeId ? a.typeId === id : (t => !!t && typeNamed(t, a.title))(((S.settings || {}).sessionTypes || []).find(t => t.id === id)));
 // A plan can cost more or less than the listed price (adj: 5 is 5% more, -3 is 3% less). It is its own line on the invoice, so the client sees why.
 function planLine(inv, plan) { inv.items = inv.items.filter(i => !i.planAdj); const n = Number(plan && plan.adj) || 0; if (!n || inv.custom) return; const sub = inv.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.price) || 0), 0), amt = r2(sub * n / 100); if (amt) inv.items.push({ desc: `${plan.name} (${n > 0 ? '+' : ''}${n}%)`, qty: 1, price: amt, planAdj: true }); }
 // What each copy of a repeating invoice comes to.
-const recurTotal = inv => (inv.recur && inv.recur.items ? r2(inv.recur.items.reduce((n, x) => n + x.qty * x.price, 0) * (1 + (Number(inv.taxRate) || 0) / 100)) : invTotals(inv).total);
+const recurTotal = inv => (inv.recur && inv.recur.items ? r2(inv.recur.items.reduce((n, x) => n + x.qty * x.price, 0) * (1 + (Number(inv.taxRate) || 0) / 100)) : invBase(inv));
+// What the items come to, without any late fee.
+const invBase = inv => { const t = invTotals(inv); return r2(t.total - t.fees); };
 function newInvoice(p, d = {}) {
   const plan = S.planTpls.find(x => x.id === d.planTplId) || S.planTpls[0];
   const inv = { id: uid('i'), number: nextInvNumber(), projectId: p.id, title: d.title || 'Invoice', items: d.items || [], discount: d.discount || null, taxRate: d.taxRate != null ? d.taxRate : S.settings.taxRate, planTplId: plan.id, schedule: [], status: 'draft', autopay: false, notes: d.notes || '', created: d.ts || nowISO(), sentAt: null, viewedAt: null, payLink: '' };
@@ -322,9 +420,9 @@ function newInvoice(p, d = {}) {
 }
 function rebuildSchedule(inv) {
   if (inv.custom) return false;   // the owner typed these amounts and dates; they are never rebuilt from a template
-  if (inv.schedule.some(x => x.paidAt)) return false; if (inv.dates) { const was = inv.schedule, pl = S.planTpls.find(x => x.id === inv.planTplId) || S.planTpls[0]; if (pl.parts.length === was.length) { planLine(inv, pl); inv.schedule = buildSchedule(invTotals(inv).total, pl, proj(inv.projectId), today()).map((x, i) => Object.assign(x, { due: was[i].due })); return true; } delete inv.dates; }   // dates changed by hand stay
+  if (inv.schedule.some(x => x.paidAt)) return false; if (inv.dates) { const was = inv.schedule, pl = S.planTpls.find(x => x.id === inv.planTplId) || S.planTpls[0]; if (pl.parts.length === was.length) { planLine(inv, pl); inv.schedule = buildSchedule(invBase(inv), pl, proj(inv.projectId), today()).map((x, i) => Object.assign(x, { due: was[i].due })); return true; } delete inv.dates; }   // dates changed by hand stay
   const plan = S.planTpls.find(x => x.id === inv.planTplId) || S.planTpls[0];
-  planLine(inv, plan); inv.schedule = buildSchedule(invTotals(inv).total, plan, proj(inv.projectId), today()); return true;
+  planLine(inv, plan); inv.schedule = buildSchedule(invBase(inv), plan, proj(inv.projectId), today()); return true;
 }
 // A custom payment plan: how far the payments are from the invoice total, and putting that difference on the last open payment.
 const planGap = inv => r2(invTotals(inv).total - inv.schedule.reduce((n, x) => n + x.amount, 0));
@@ -362,13 +460,13 @@ function payPart(inv, partId, opt = {}) {
   log(p, 'payment', `Payment received: ${money(part.amount)} for ${part.label} (${part.method})${part.paidBy ? ', paid by ' + part.paidBy : ''}`, opt.ts);
   if (!opt.silent) {
     const tpl = S.emailTpls.find(t => t.key === 'receipt');
-    const x = { 'payment.amount': money(part.amount), 'payment.label': part.label };
+    const x = { 'payment.amount': money(part.amount) + feeSay(part), 'payment.label': part.label };
     if (tpl) sendEmail(p, { subject: fill(tpl.subject, p, x), body: fill(tpl.body, p, x) }, { auto: true, why: 'A payment came in' });
     emit('payment.received', p, { invoice: inv.number, payment: part.label, amount: part.amount, method: part.method, reference: part.ref, balance: invTotals(inv).balance });
     advance(p, 'booked'); trigger('payment_received', p, { first: S.invoices.filter(i => i.projectId === p.id).flatMap(i => i.schedule || []).filter(x => x.paidAt).length === 1 });
   }
 }
-function unpayPart(inv, partId) { const part = inv.schedule.find(x => x.id === partId); if (!part) return; log(proj(inv.projectId), 'payment', `Payment of ${money(part.amount)} marked unpaid`); part.paidAt = null; part.method = ''; }
+function unpayPart(inv, partId) { const part = inv.schedule.find(x => x.id === partId); if (!part) return; log(proj(inv.projectId), 'payment', `Payment of ${money(part.amount)} marked unpaid`); delete part.refunds; part.paidAt = null; part.method = ''; }
 
 /* ---------- designed documents (public/js/docdesign.js) ----------
    What a design is drawn from: the words that fill themselves in, the packages on offer, and where its buttons lead. `doc` is a proposal or a
@@ -389,19 +487,54 @@ const docStyle = x => { const s = (x && (x.live || x.site)) || {}, l = s.pal || 
 /* ---------- contracts ---------- */
 // Both people sign unless the template, the proposal or the contract says only the main client does.
 function contractSigners(p, who) { const c = contactOf(p), l = [{ id: uid('sg'), name: c.name || 'Client', sig: null, role: 'client' }]; if (who !== 'one' && c.partnerName) l.push({ id: uid('sg'), name: c.partnerName, sig: null, role: 'partner' }); return l; }
-/* Blanks: a studio's own fields in one contract, written {{my.ID}}. Each says who fills it in (who: studio or client), whether it must be
-   filled (req), whether the client can change what the studio typed (ro), and a hint (ph). Typed once, it shows in every spot. */
+/* Blanks: a studio's own fields in one contract, written {{my.ID}}. Each says who fills it in (who: studio, client, or other: one more person who signs),
+   whether it must be filled (req), whether the client can change what is already there (ro), and a hint (ph). Typed once, it shows in every spot.
+   auto: what it starts with. 'package', 'price' and 'plan', or 'f:' and the name of any detail Elevate fills in ('f:partner.email'). */
 const usedBlanks = c => (c.blanks || []).filter(b => String(c.bodyFinal || c.body || '').includes('{{my.' + b.id + '}}'));
-const blankOpen = b => b.who === 'client' || !b.ro;   // the client may type in this one
+const blankOpen = b => b.who === 'client' || b.who === 'other' || !b.ro;   // someone who signs may type in this one
 const blankVal = v => String(v == null ? '' : v).replace(/[\x00-\x1f{}]+/g, ' ').trim().slice(0, 500);
 const blankFill = (text, c, only) => String(text || '').replace(/\{\{my\.(\w+)\}\}/g, (m, id) => { const b = (c.blanks || []).find(x => x.id === id); return b && only(b) ? blankVal((c.vals || {})[id]) || (b.req ? m : '') : m; });
+// Which signer fills a blank in. "The other person" needs one: on a contract without anyone else it is the client's.
+const isOther = g => !!g && (g.role === 'other' || !!g.py);
+const blankSide = (b, c) => (b.who === 'other' && (signersOf(c) || []).some(isOther) ? 'other' : 'client');
+/* The blanks this signer fills in, right before signing. The first of the clients to sign fills in the clients' ones; the other person fills in their own,
+   on their own turn. Once that side has signed, its words are fixed. */
+const blanksFor = (c, g) => { const side = isOther(g) && usedBlanks(c).some(b => b.who === 'other') ? 'other' : 'client'; return usedBlanks(c).filter(b => blankOpen(b) && blankSide(b, c) === side); };
+// The studio's own blanks that are still empty on a document that already went out. Nobody can sign until they are filled.
+const blankHoles = c => usedBlanks(c).filter(b => b.req && !blankOpen(b) && !blankVal((c.vals || {})[b.id])).map(b => b.name);
+/* The other person signs words that are finished. While the clients can still type in the document, the other person waits, and their link is
+   emailed to them the moment the clients' part is fixed (signContract). Nobody ever signs a text that changes afterwards. */
+const otherWaits = c => !!c && !c.clientSig && usedBlanks(c).some(b => blankOpen(b) && blankSide(b, c) === 'client') && (signersOf(c) || []).some(isOther) && (signersOf(c) || []).some(g => !isOther(g) && !g.sig);
+// The person on a document who is not one of the clients: its extra signer, or the one a third-party document is for.
+function otherOf(c, p) { const g = c && (signersOf(c) || []).find(isOther), py = c && payerOf(p, g ? g.py : c.payerId); return g || py ? { name: (g || py).name, email: (py || {}).email || '', relation: (py || {}).relation || '' } : null; }
+// A blank about that person ("Payor's full name", "Relationship to clients"), told from its name.
+const aboutOther = b => /\b(pay[eo]r|third.?party|guarantor)\b/i.test(b.name || '');
+const otherWhat = b => { const n = String(b.name || '').toLowerCase(); return /^(their |payor'?s? |payer'?s? )?relation(ship)?\b/.test(n) ? 'relation' : b.who !== 'other' && !aboutOther(b) ? '' : /e-?mail/.test(n) ? 'email' : /\bname\b/.test(n) && !/business|company|venue|event/.test(n) ? 'name' : ''; };
 // What still stops a contract from being sent: the studio's own required blanks, and payment details with no invoice behind them.
-/* A blank of the studio's can start with something Elevate already knows (auto): the offer, its price, or how they pay. */
 const BLANK_AUTO = [['', 'I type it each time'], ['package', 'The offer they chose'], ['price', 'Its price'], ['plan', 'How they pay']];
-function blankAuto(b, p, inv) { inv = inv || S.invoices.filter(i => i.projectId === p.id && !i.recurFrom).pop(); const k = pkg(p.packageId), m = inv ? Number(inv.monthly) || 0 : pkgMonthly(k);
+// A detail as it is right now, or nothing when Elevate does not know it (never a stand-in such as "your venue").
+const FIELD_GAPS = ['your venue', 'your package', 'your booking', 'to be confirmed', 'to be set', 'a time to be set', 'a date to be set', 'no payments due', 'See invoice', 'Details to follow', 'none'];
+const fieldNow = (k, p, invs) => { const v = String(fill('{{' + k + '}}', p, { __invs: invs || docInvs(p) }) || '').trim(); return FIELD_GAPS.includes(v) || /^\{\{|^\[your |^\[booking/.test(v) ? '' : v; };
+// What a client's blank is asking for, from what it starts with or else its name, so it can start filled in and be kept on the client afterwards.
+function blankKey(b) {
+  if (/^f:/.test(b.auto || '')) return b.auto.slice(2); if (b.auto || (b.who !== 'client' && b.who !== 'other')) return ''; const n = String(b.name || '').toLowerCase(), who = /partner|spouse|second client|client 2|fianc/.test(n) ? 'partner' : 'client';
+  if (/e-?mail/.test(n)) return who + '.email'; if (/venue|ceremony|reception|event|website/.test(n)) return ''; if (who === 'client' && /phone|cell|mobile/.test(n)) return 'client.phone'; if (who === 'client' && /\baddress\b/.test(n)) return 'client.address'; if (/^(their |full |legal |partner'?s? |client'?s? |second )*name$/.test(n)) return who + '.name'; return '';
+}
+function blankAuto(b, p, inv, c) { const invs = inv ? [inv] : c ? docInvs(p, c) : null; inv = inv || (c && contractPr(c) ? invs[0] : S.invoices.filter(i => i.projectId === p.id && !i.recurFrom).pop()); const k = pkg(p.packageId), m = inv ? Number(inv.monthly) || 0 : pkgMonthly(k);
+  { const o = otherOf(c, p), w = /^f:/.test(b.auto || '') && b.who !== 'other' ? '' : otherWhat(b); if (o && w) return o[w]; if ((o && b.who === 'other') || (!b.auto && aboutOther(b))) return ''; }   // never the clients' own details for somebody else
+  { const f = blankKey(b); if (f) return blankVal(fieldNow(f, p, invs)); }
   if (b.auto === 'package') return k ? k.name : ''; if (b.auto === 'price') return inv ? money(invTotals(inv).total) + (m ? `, then ${money(m)} a month` : '') : k ? pkgMoney(k) : '';
   if (b.auto === 'plan') { const t = inv && S.planTpls.find(x => x.id === inv.planTplId); return m ? 'First payment, then monthly' : t ? t.name : S.planTpls.length === 1 ? S.planTpls[0].name : ''; } return ''; }
-function contractMissing(c) { const t = c.body || '', p = proj(c.projectId), l = usedBlanks(Object.assign({}, c, { bodyFinal: '' })).filter(b => b.req && b.who !== 'client' && !blankVal((c.vals || {})[b.id])).map(b => b.name); if (/\{\{\s*(payment\.(\d|final)|retainer\.)/.test(t) && !docInvs(p).length) l.push('an invoice for this client, so the payment amounts and dates can fill in'); return l; }
+// A blank as it stands: what was typed, or what it starts with.
+const blankNow = (b, c, p) => blankVal((c.vals || {})[b.id]) || blankVal(blankAuto(b, p, null, c));
+/* What the client typed is kept on their record when it was empty there (a partner's email, a mailing address), so it is never asked for twice. */
+function blankKeep(b, v, p) { const c = contactOf(p), k = blankKey(b), at = { 'partner.email': 'partnerEmail', 'client.address': 'address', 'client.phone': 'phone', 'partner.name': 'partnerName' }[k]; if (!v || !at || !c.id || c[at] || b.who !== 'client' || aboutOther(b)) return; if (k === 'partner.email' && (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) || (c.also || []).length)) return; c[at] = v.slice(0, 200); }
+// What still stops a contract from being sent: the studio's own required blanks, here and in every document that goes out with it, and payment details with no invoice behind them.
+function contractMissing(c) {
+  const t = c.body || '', p = proj(c.projectId), l = usedBlanks(Object.assign({}, c, { bodyFinal: '' })).filter(b => b.req && (b.who !== 'client' && b.who !== 'other') && !blankNow(b, c, p)).map(b => b.name);
+  if (/\{\{\s*(payment\.(\d|final)|retainer\.)/.test(t) && !docInvs(p, c).length) l.push('an invoice for this client, so the payment amounts and dates can fill in');
+  if (!c.kind) extrasOf(c).concat(thirdOf(c)).filter(x => x.status === 'draft').forEach(x => contractMissing(x).forEach(n => l.push(`${n} (in "${x.title}")`))); return l;
+}
 /* An offer can have its own contract (contractTplId on the package). A proposal set to '__offer' uses the one that goes with what the client picks. */
 const offerTpl = id => { const k = pkg(id), t = k && k.contractTplId && S.contractTpls.find(x => x.id === k.contractTplId); return t || null; }, offerTpls = () => S.packages.some(k => offerTpl(k.id));
 // The contract a new proposal starts with: the one the studio chose under Templates, else the first.
@@ -411,14 +544,18 @@ function newContract(p, tplId, opt = {}) {
   if (tplId === '__offer') tplId = (offerTpl(p.packageId) || S.contractTpls[0] || {}).id || '__blank';
   const tpl = tplId === '__blank' ? { name: 'Contract', body: '' } : S.contractTpls.find(t => t.id === tplId) || S.contractTpls[0];
   const c = { id: uid('k'), projectId: p.id, title: tpl.name, body: tpl.body, bodyFinal: '', status: 'draft', signers: contractSigners(p, opt.signWho || tpl.signWho), clientSig: null, studioSig: null, hash: '', audit: [{ ts: opt.ts || nowISO(), event: tplId === '__blank' ? 'Created blank' : 'Created from template "' + tpl.name + '"' }], created: opt.ts || nowISO() };
-  if ((tpl.blanks || []).length) { c.blanks = clone(tpl.blanks); c.vals = Object.assign({}, opt.vals); c.blanks.forEach(b => { if (b.auto && !blankVal(c.vals[b.id])) { const v = blankVal(blankAuto(b, p, opt.inv)); if (v) c.vals[b.id] = v; } }); }
+  if ((tpl.blanks || []).length) { c.blanks = clone(tpl.blanks); c.vals = Object.assign({}, opt.vals); c.blanks.forEach(b => { if (b.auto && !/^f:/.test(b.auto) && !blankVal(c.vals[b.id])) { const v = blankVal(blankAuto(b, p, opt.inv)); if (v) c.vals[b.id] = v; } }); }
   const dz = tpl.dz || (S.settings.docDefault || {}).contract; if (dz && (S.settings.docDesigns || []).some(x => x.id === dz)) c.dz = dz;
   S.contracts.push(c); return c;
 }
 function sendContract(c, opt = {}) {
+  const p = proj(c.projectId);
   if (!c.kind) extrasOf(c).forEach(x => { if (x.status === 'draft') { sendContract(x, opt); if (x.who === 'studio') { x.studioSig = { name: S.settings.studio.owner, mode: 'typed', ts: nowISO() }; x.status = 'countersigned'; x.audit.push({ ts: nowISO(), event: 'Signed by ' + S.settings.studio.owner }); } } });
-  const p = proj(c.projectId); if (!opt.ts && !c.kind) trigger('contract_sent', p);
-  c.bodyFinal = blankFill(fill(c.body, p, { __invs: docInvs(p) }), c, b => !blankOpen(b)); c.status = 'sent'; c.sentAt = opt.ts || nowISO();
+  if (!opt.ts && !c.kind) trigger('contract_sent', p);
+  // Details that fill in by themselves are read at this moment, so a date or a price that changed since the draft is the new one.
+  if ((c.blanks || []).length) { c.vals = Object.assign({}, c.vals); usedBlanks(Object.assign({}, c, { bodyFinal: '' })).forEach(b => { if (!blankVal(c.vals[b.id])) { const v = blankVal(blankAuto(b, p, null, c)); if (v) c.vals[b.id] = v; } }); }
+  c.bodyFinal = blankFill(fill(c.body, p, { __invs: docInvs(p, c) }), c, b => !blankOpen(b)); c.status = 'sent'; c.sentAt = opt.ts || nowISO();
+  if (c.otherId && !opt.ts) { delete c.mailId; if (!otherWaits(c)) mailOther(c); }
   const py = c.payerId ? payerOf(p, c.payerId) : null;
   c.audit.push({ ts: c.sentAt, event: (opt.word === 'shared by link' ? 'Link shared with ' : opt.word === 'marked as sent' ? 'Marked as sent to ' : 'Sent to ') + (py ? py.email || py.name : contactOf(p).email || 'client') });
   log(p, 'contract', `${DOC_KIND[c.kind] || 'Contract'} ${opt.word || 'sent'}: ${c.title}`, opt.ts);
@@ -429,15 +566,21 @@ function signContract(c, sig, opt = {}) {
   const made = { name: sig.name, mode: sig.mode, strokes: sig.strokes || null, ts, agent: opt.silent ? 'Sample data' : String(opt.agent || (typeof navigator !== 'undefined' ? navigator.userAgent : '') || '').slice(0, 160) };
   // A contract can need several people. Each signs in their own name; it only counts as signed once everyone has.
   const list = signersOf(c);
-  // What the client typed in the blanks goes into the words before the first signature, and is fixed from then on.
-  if (usedBlanks(c).length && !(list || []).some(s => s.sig)) { const typed = usedBlanks(c).filter(blankOpen); c.vals = Object.assign({}, c.vals); typed.forEach(b => { if (opt.fills && opt.fills[b.id] != null) c.vals[b.id] = blankVal(opt.fills[b.id]); }); c.bodyFinal = blankFill(c.bodyFinal, c, () => true).replace(/\{\{my\.\w+\}\}/g, ''); if (typed.length) c.audit.push({ ts, event: `Filled in by ${sig.name}: ${typed.map(b => b.name).join(', ')}` }); PENDING.push(sha256(c.bodyFinal).then(h => { if (h) { c.hash = h; save(); } })); }
-  if (list) { const who = list.find(s => s.id === sig.signerId && !s.sig) || list.find(s => !s.sig); if (!who) return; who.sig = made; const mine = spotsFor(c, who.id); if (mine.length) made.spots = Object.fromEntries(mine.map(i => [i, ts])); }
+  const who = list ? list.find(s => s.id === sig.signerId && !s.sig) || list.find(s => !s.sig) : null; if (list && !who) return;
+  // What this person typed in the blanks goes into the words before their side's first signature, and is fixed from then on.
+  const held = !!c.otherId && otherWaits(c), typed = blanksFor(c, who);
+  if (typed.length) { c.vals = Object.assign({}, c.vals); typed.forEach(b => { if (opt.fills && opt.fills[b.id] != null) c.vals[b.id] = blankVal(opt.fills[b.id]); if (!opt.silent) blankKeep(b, blankVal(c.vals[b.id]), p); }); c.bodyFinal = blankFill(c.bodyFinal, c, b => typed.includes(b)); typed.forEach(b => { c.bodyFinal = c.bodyFinal.split('{{my.' + b.id + '}}').join(''); }); c.audit.push({ ts, event: `Filled in by ${sig.name}: ${typed.map(b => b.name).join(', ')}` }); }
+  if (who) { who.sig = made; const mine = spotsFor(c, who.id); if (mine.length) made.spots = Object.fromEntries(mine.map(i => [i, ts])); }
+  if (held && !opt.silent && !otherWaits(c)) { const y = payerOf(p, c.otherId), m = mailOther(c); if (y) log(p, 'contract', m ? `${c.title}: emailed to ${y.name} to sign` : `${c.title}: ${y.name} can sign now. Copy their link under Someone else paying.`, ts); }
+  if (!list || !list.some(s => !s.sig)) c.bodyFinal = String(c.bodyFinal || '').replace(/\{\{my\.\w+\}\}/g, '');
+  if (typed.length) PENDING.push(sha256(c.bodyFinal).then(h => { if (h) { c.hash = h; save(); } }));
   c.audit.push({ ts, event: `Signed by ${sig.name} (${sig.mode === 'drawn' ? 'drawn signature' : 'typed signature'})${opt.ip ? ' from IP ' + opt.ip : ''}` });
   log(p, 'contract', `${DOC_KIND[c.kind] || 'Contract'} signed by ${sig.name}`, ts);
-  if (list && list.some(s => !s.sig)) return;
+  const settle = () => { const main = c.kind === 'extra' ? S.contracts.find(x => x.id === c.parentId) : c.kind ? null : c, pr = main && S.proposals.find(x => x.contractId === main.id); if (pr && bundleDone(main)) acceptProposal(pr, { ts: opt.silent ? ts : '' }); };   // a proposal is accepted when its agreement is signed, not before
+  if (list && list.some(s => !s.sig)) return settle();
   c.clientSig = list ? list[0].sig : made; c.status = 'signed';
   if (S.settings.autoCountersign) countersign(c, { ts });
-  const main = c.kind === 'extra' ? S.contracts.find(x => x.id === c.parentId) : c.kind ? null : c, pr = main && S.proposals.find(x => x.contractId === main.id); if (pr && bundleDone(main)) acceptProposal(pr, { ts: opt.silent ? ts : '' });   // a proposal is accepted when its agreement is signed, not before
+  settle();
   // A change to a contract, or an agreement with someone else who is paying, is signed the same way but is not a booking:
   // it does not move the project to a new stage or start the "contract signed" workflows again.
   if (!opt.silent && c.kind) emit('contract.signed', p, { contract: c.title, signed_by: sig.name, kind: c.kind });
@@ -450,6 +593,12 @@ function signContract(c, sig, opt = {}) {
      them this agreement and the invoices and nothing else about the couple.
    The starting words are plain and editable. They are a starting point, not legal advice. */
 const DOC_KIND = { extra: 'Document', amendment: 'Amendment', addendum: 'Addendum', payer: 'Payment agreement' };
+/* Email between the studio and somebody else who pays or signs is not the clients' business, and it holds that person's private link: whoever opens it
+   can sign as them. It never shows on the clients' own page. (py: written for that person. The rest finds the ones sent before it was marked.) */
+function notTheirs(m, p) {
+  if (m.py) return true; const l = (p && p.payers) || []; if (!l.length) return false; const c = contactOf(p), low = v => String(v || '').trim().toLowerCase(), own = [c.email, c.partnerEmail].concat(c.also || []).map(low), at = low(m.dir === 'in' ? m.from : m.to), text = String(m.body || '') + String(m.html || '');
+  return l.some(y => (y.token && text.includes(y.token)) || (y.email && low(y.email) === at && !own.includes(at)));
+}
 const payerOf = (p, id) => ((p && p.payers) || []).find(x => x.id === id) || null;
 const changesOf = c => S.contracts.filter(x => x.parentId === c.id);
 function newAmendment(parent, kind, opt = {}) {
@@ -459,20 +608,32 @@ function newAmendment(parent, kind, opt = {}) {
     ? `# ${head}\nThis addendum adds to the agreement "${parent.title}", signed on ${when}, between ${st} and ${names}.\n\n# What is added\nDescribe what is added here. For example: A second photographer for 6 hours, for an added $600, due with the final payment.\n\n# Everything else stays the same\nAll terms of the original agreement stay in effect. This addendum becomes part of that agreement once everyone below has signed.`
     : `# ${head}\nThis amendment changes the agreement "${parent.title}", signed on ${when}, between ${st} and ${names}.\n\n# What changes\nDescribe each change here. For example: The event date changes from June 14, 2027 to June 21, 2027.\n\n# Everything else stays the same\nAll other terms of the original agreement stay in effect. Where this amendment and the original agreement disagree, this amendment controls. It takes effect once everyone below has signed.`;
   const c = { id: uid('k'), projectId: p.id, kind: add ? 'addendum' : 'amendment', parentId: parent.id, title: head, body, bodyFinal: '', status: 'draft', signers: who.map(nm => ({ id: uid('sg'), name: nm, sig: null })), clientSig: null, studioSig: null, hash: '', audit: [{ ts: opt.ts || nowISO(), event: `Created as ${add ? 'an addendum' : 'an amendment'} to "${parent.title}"` }], created: opt.ts || nowISO() };
+  // An addendum can start from a saved template or a file, with its own blanks and design, and one more person can sign it with them.
+  const tp = opt.tplId && S.contractTpls.find(x => x.id === opt.tplId); if (tp || opt.body) { c.title = tp ? tp.name : opt.title || c.title; c.body = opt.body || tp.body; if (tp) { docLook(c, tp); blanksIn(c, tp, p, opt.vals); } }
+  c.signers.forEach((g, i) => { const r = (signersOf(parent) || [])[i]; g.role = (r && r.role) || (i ? 'partner' : 'client'); }); addOther(p, c, opt);
   S.contracts.push(c); return c;
 }
+// The design saved on a template goes with every document made from it.
+const docLook = (c, t) => { const dz = (t && t.dz) || (S.settings.docDefault || {}).contract; if (dz && (S.settings.docDesigns || []).some(x => x.id === dz)) c.dz = dz; };
+const blanksIn = (c, t, p, vals) => { if (!t || !(t.blanks || []).length) return; c.blanks = clone(t.blanks); c.vals = {}; c.blanks.forEach(b => { const v = blankVal((vals || {})[b.id]) || (b.auto && !/^f:/.test(b.auto) ? blankVal(blankAuto(b, p)) : ''); if (v) c.vals[b.id] = v; }); };
+/* One more person who signs the same document as the clients (a parent who pays). With an email they get a link of their own: they see that one document,
+   fill in their own details and sign it there (otherId, and py on their signer). Without one they sign in the clients' own page. */
+function addOther(p, c, d) { const name = String(d.third || '').trim().slice(0, 120); if (!name) return; const g = { id: uid('sg'), name, sig: null, role: 'other' }; if (/^\S+@\S+\.\S+$/.test(d.email || '')) { const py = addPayer(p, { name, email: d.email, relation: d.relation }); if (!d.pays) py.only = true; g.py = py.id; c.otherId = py.id; } c.signers.push(g); }
+const otherLeft = c => (signersOf(c) || []).filter(g => g.py && !g.sig);
+// Their link goes to them by email with the document. When email is not connected, the studio copies it.
+function mailOther(c) { const p = proj(c.projectId), py = payerOf(p, c.otherId); if (!py || !['live', 'gmail'].includes(S.settings.email.mode)) return null; const m = sendEmail(p, { to: py.email, subject: `${c.title}: for you to sign`, body: `Hi ${first(py.name)},\n\nYour part of the agreement for ${p.name} is ready. Fill in your details and sign it here:\n\n[button:Open the document](${payerLink(py)})\n\n${S.settings.studio.owner}` }); if (m) { c.mailId = m.id; m.py = py.id; } return m; }
 function addPayer(p, d) { const py = { id: uid('py'), name: String(d.name || '').trim().slice(0, 120), email: String(d.email || '').trim().slice(0, 200), relation: String(d.relation || '').trim().slice(0, 60), token: typeof mkToken === 'function' ? mkToken() : '', created: nowISO() }; p.payers = (p.payers || []).concat(py); log(p, 'payment', `${py.name} added as someone who will pay`); return py; }
-function removePayer(p, id) { const py = payerOf(p, id); if (!py) return; p.payers = p.payers.filter(x => x.id !== id); S.contracts = S.contracts.filter(c => !(c.payerId === id && !c.clientSig)); log(p, 'payment', `${py.name} removed as a payer. Their link no longer works.`); }
+function removePayer(p, id) { const py = payerOf(p, id); if (!py) return; p.payers = p.payers.filter(x => x.id !== id); S.contracts = S.contracts.filter(c => !(c.payerId === id && !c.clientSig)); S.contracts.forEach(c => { if (c.otherId !== id) return; delete c.otherId; c.signers = c.signers.filter(g => g.sig || g.py !== id); if (!c.clientSig && c.status === 'sent' && c.signers.length && c.signers.every(g => g.sig)) { c.clientSig = c.signers[0].sig; c.status = 'signed'; } }); log(p, 'payment', `${py.name} removed as a payer. Their link no longer works.`); }
 // A third-party addendum: words from a saved template or a file, signed by one other person through their own link. It is sent with the main
 // contract (parentId), or with a proposal's contract once the client has chosen (withProposal).
-function newThirdParty(p, d) { const py = addPayer(p, d), c = newPayerAgreement(p, py), t = d.tplId && S.contractTpls.find(x => x.id === d.tplId); if (t || d.body) { c.body = d.body || t.body; if (t && t.blanks) { c.blanks = clone(t.blanks); c.vals = {}; } } c.title = `${t ? t.name : d.title || 'Third-party addendum'}: ${py.name}`; c.third = true; if (d.parentId) c.parentId = d.parentId; if (d.withProposal) c.withProposal = d.withProposal; return c; }
+function newThirdParty(p, d) { const py = addPayer(p, d), c = newPayerAgreement(p, py), t = d.tplId && S.contractTpls.find(x => x.id === d.tplId); if (t || d.body) { c.body = d.body || t.body; if (t) { docLook(c, t); blanksIn(c, t, p); } } c.title = `${t ? t.name : d.title || 'Third-party addendum'}: ${py.name}`; c.third = true; if (d.parentId) c.parentId = d.parentId; if (d.withProposal) c.withProposal = d.withProposal; return c; }
 const thirdOf = c => S.contracts.filter(x => x.third && x.parentId === c.id);
 const payerLink = py => (typeof PORTAL_BASE === 'string' && py && py.token ? PORTAL_BASE + '/p/' + py.token : '');
 function sendThird(c) { const p = proj(c.projectId), py = payerOf(p, c.payerId); if (!py || c.status !== 'draft' || contractMissing(c).length) return null; const mail = ['live', 'gmail'].includes(S.settings.email.mode) && /^\S+@\S+\.\S+$/.test(py.email || ''); sendContract(c, { word: mail ? 'sent' : 'marked as sent' }); c.via = mail ? 'email' : 'none';
-  const m = mail ? sendEmail(p, { to: py.email, subject: 'An addendum for you to sign: ' + p.name, body: `Hi ${first(py.name)},\n\nYour part of the agreement for ${p.name} is ready to read and sign here: ${payerLink(py)}\n\n${S.settings.studio.owner}` }) : null; if (m) c.mailId = m.id; return m; }
+  const m = mail ? sendEmail(p, { to: py.email, subject: 'An addendum for you to sign: ' + p.name, body: `Hi ${first(py.name)},\n\nYour part of the agreement for ${p.name} is ready to read and sign here: ${payerLink(py)}\n\n${S.settings.studio.owner}` }) : null; if (m) { c.mailId = m.id; m.py = py.id; } return m; }
 function newPayerAgreement(p, py, opt = {}) {
   const cn = contactOf(p), clients = [cn.name, cn.partnerName].filter(Boolean).join(' and ') || 'the clients', st = S.settings.studio.name, main = S.contracts.find(x => x.projectId === p.id && !x.kind && x.clientSig);
-  const body = `# Payment agreement\n${py.name} agrees to pay ${st} for services for ${p.name}${p.eventDate ? ' on ' + fmtD(p.eventDate) : ''}, as set out below.\n\n# What ${py.name} will pay\nDescribe the amount or the payments here. For example: The final payment of $3,200, due May 1, 2027.\n\n# What this means\n${py.name} is responsible for the payments listed above.\n${clients} remain the clients${main ? ` under the agreement "${main.title}"` : ''} and remain responsible for anything that is not paid.\nPaying does not make ${py.name} a client. Decisions about the services stay with ${clients}.\nThese payments follow the same refund and cancellation terms as the clients' agreement with ${st}.`;
+  const body = `# Payment agreement\n${py.name} agrees to pay ${st} for services for ${p.name}${p.eventDate ? ' on ' + fmtD(p.eventDate) : ''}, as set out below.\n\n# What ${py.name} will pay\nDescribe the amount or the payments here. For example: The final payment of $3,200, due May 1, 2027.\n\n# What this means\n${py.name} is responsible for the payments listed above.\n${clients} remain the clients${main ? ` under the agreement "${main.title}"` : ''} and remain responsible for anything that is not paid.\nPaying does not make ${py.name} a client. Decisions about the services stay with ${clients}.\nThese payments follow the same refund and cancellation terms as the clients' agreement with ${endDot(st)}`;
   const c = { id: uid('k'), projectId: p.id, kind: 'payer', payerId: py.id, title: 'Payment agreement: ' + py.name, body, bodyFinal: '', status: 'draft', signers: [{ id: uid('sg'), name: py.name, sig: null }], clientSig: null, studioSig: null, hash: '', audit: [{ ts: opt.ts || nowISO(), event: 'Created for ' + py.name }], created: opt.ts || nowISO() };
   S.contracts.push(c); return c;
 }
@@ -485,22 +646,76 @@ function countersign(c, opt = {}) {
 
 /* ---------- proposals (pick a package, sign, pay) ---------- */
 function newProposal(p, d = {}) {
-  const pr = { id: uid('q'), projectId: p.id, title: d.title || `Proposal for ${coupleName(contactOf(p))}`, message: d.message || '', packageIds: d.packageIds || [], addonIds: d.addonIds || [], contractTplId: d.contractTplId || (offerTpls() ? '__offer' : (defaultTpl() || {}).id) || '', planTplId: d.planTplId || (S.planTpls[0] || {}).id || '', planIds: (d.planIds || []).filter(id => id !== d.planTplId), status: 'draft', selected: null, signWho: d.signWho || '', contractId: null, invoiceId: null, created: d.ts || nowISO(), sentAt: null, viewedAt: null, acceptedAt: null, page: d.page || null };
+  const pr = { id: uid('q'), projectId: p.id, title: d.title || `Proposal for ${coupleName(contactOf(p))}`, message: d.message || '', packageIds: d.packageIds || [], addonIds: d.addonIds || [], contractTplId: d.contractTplId || (offerTpls() ? '__offer' : (defaultTpl() || {}).id) || '', planTplId: d.planTplId || (S.planTpls[0] || {}).id || '', planIds: (d.planIds || []).filter(id => id !== d.planTplId), status: 'draft', until: /^\d{4}-\d\d-\d\d$/.test(d.until || '') ? d.until : '', selected: null, signWho: d.signWho || '', contractId: null, invoiceId: null, created: d.ts || nowISO(), sentAt: null, viewedAt: null, acceptedAt: null, page: d.page || null };
   const dz = d.dz === undefined && !d.page ? (S.settings.docDefault || {}).proposal : d.dz; if (dz && (S.settings.docDesigns || []).some(x => x.id === dz)) pr.dz = dz;
   if (d.autopayMust) pr.autopayMust = true; if ((d.clauses || []).length) pr.clauses = d.clauses; if ((d.extras || []).length) pr.extras = d.extras; if (d.final) pr.final = true;
+  if (d.end) propEndSet(pr, d.end);
   S.proposals.push(pr); if (pr.final) finalMake(pr, { ts: d.ts }); return pr;
 }
 // A proposal writes its contract by itself once the client has chosen, so the studio's own blanks in it are asked for before the proposal goes out.
-function proposalBlanks(pr) { const l = pr.contractTplId === '__offer' ? [...new Set((pr.packageIds || []).map(id => offerTpl(id) || S.contractTpls[0]).filter(Boolean))] : [S.contractTpls.find(x => x.id === pr.contractTplId) || (pr.contractTplId === '__none' ? null : S.contractTpls[0])].filter(Boolean); return l.flatMap(t => usedBlanks(t).filter(b => b.who !== 'client' && !b.auto)); }
-const proposalMissing = pr => proposalBlanks(pr).filter(b => b.req && !blankVal((pr.vals || {})[b.id]));
+function proposalBlanks(pr) {
+  const p = proj(pr.projectId), ask = (t, doc) => usedBlanks(t).filter(b => b.who !== 'client' && b.who !== 'other' && (!b.auto || (/^f:(client|partner|event|studio|field)\./.test(b.auto) && p && !fieldNow(b.auto.slice(2), p, [])))).map(b => (doc ? Object.assign({}, b, { doc }) : b));
+  const l = pr.contractTplId === '__offer' ? [...new Set((pr.packageIds || []).map(id => offerTpl(id) || S.contractTpls[0]).filter(Boolean))] : [S.contractTpls.find(x => x.id === pr.contractTplId) || (pr.contractTplId === '__none' ? null : S.contractTpls[0])].filter(Boolean);
+  const own = l.flatMap(t => ask(t)), more = (pr.extras || []).flatMap(x => { const t = S.contractTpls.find(y => y.id === x.tplId); return t ? ask(t, x.title || t.name) : []; }), third = S.contracts.filter(x => x.withProposal === pr.id && x.status === 'draft').flatMap(x => usedBlanks(x).filter(b => b.who !== 'client' && b.who !== 'other' && !blankNow(b, x, p)).map(b => Object.assign({}, b, { doc: x.title, cid: x.id })));
+  return own.concat(more).filter((b, i, a) => a.findIndex(y => y.id === b.id) === i).concat(third);
+}
+const proposalMissing = pr => proposalBlanks(pr).filter(b => b.req && (b.cid || !blankVal((pr.vals || {})[b.id])));
+/* When a proposal ends. pr.endsAt is the exact moment; pr.until and pr.untilT say the same on the studio's clock. pr.endRule = { n, from: 'sent' | 'opened' }
+   starts the clock by itself when it is sent, or when the client first opens it. After that moment the client can still read what it was and can no longer
+   choose, sign or pay, until the studio opens it again. What stops the clock: everything signed, and the first payment made when that payment is due
+   by then. "I have sent it" counts, and so does any payment, however it arrives. A proposal from before 3.11.0 has only `until`, a whole day, and there a
+   signature alone is enough, as it was. */
+const endMs = (day, t) => { const l = `${day}T${/^\d\d:\d\d$/.test(t || '') ? t : '23:59'}`, z = studioTz(); return z ? zMs(l, z) : new Date(l).getTime(); };
+const endClock = ms => { const f = o => new Intl.DateTimeFormat('en-US', Object.assign(studioTz() ? { timeZone: studioTz() } : {}, { hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }, o)).formatToParts(ms).reduce((a, x) => Object.assign(a, { [x.type]: x.value }), {}), x = f({}); return [`${x.year}-${x.month}-${x.day}`, `${x.hour}:${x.minute}`]; };
+function propEndAt(pr, ms) { ms = Math.floor(ms / 6e4) * 6e4; const [d, t] = endClock(ms); pr.endsAt = new Date(ms).toISOString(); pr.until = d; pr.untilT = t; delete pr.endTold; }
+const propEndClear = pr => { pr.until = ''; delete pr.endsAt; delete pr.untilT; delete pr.endTold; };
+const endHours = n => Math.min(2160, Math.max(1, Math.round(Number(n) || 0) || 72));
+// o: { kind: '' | 'sent' | 'opened' | 'date', n, day, time }
+function propEndSet(pr, o) {
+  propEndClear(pr); delete pr.endRule; if (o.kind === 'date' && /^\d{4}-\d\d-\d\d$/.test(o.day || '')) return propEndAt(pr, endMs(o.day, o.time));
+  if (o.kind === 'sent' || o.kind === 'opened') { pr.endRule = { n: endHours(o.n), from: o.kind }; const at = o.kind === 'sent' ? pr.sentAt : pr.viewedAt; if (at && pr.status !== 'draft') propEndAt(pr, new Date(at).getTime() + pr.endRule.n * 36e5); }
+}
+// Sent, or opened for the first time. Sending it again after it ended starts the clock again; sending it again while it is open does not move it.
+function propClock(pr, what) { const r = pr.endRule; if (r && r.from === what && (!pr.endsAt || (what === 'sent' && propEnded(pr)))) propEndAt(pr, Date.now() + endHours(r.n) * 36e5); }
+const propUnclock = pr => { if (pr.endRule) propEndClear(pr); };
+const propEndMs = pr => (!pr || !pr.until ? 0 : pr.endsAt ? new Date(pr.endsAt).getTime() : endMs(pr.until, '23:59') + 6e4);
+const propInv = pr => S.invoices.find(i => i.id === pr.invoiceId);
+const propNeedsPay = pr => { const i = pr.endsAt && propInv(pr), x = i && i.schedule[0]; return !!x && x.amount > 0 && (!x.due || x.due <= pr.until); };
+function propDone(pr) {
+  const c = S.contracts.find(x => x.id === pr.contractId), i = propInv(pr); if (i && i.schedule.some(x => x.paidAt || x.said)) return true;
+  if (!pr.endsAt) return pr.status === 'accepted' || !!(c && (c.clientSig || (signersOf(c) || []).some(s => s.sig)));
+  return pr.status === 'accepted' && !propNeedsPay(pr);
+}
+const propOpenKinds = ['sent', 'viewed', 'accepted'];
+const propEnded = pr => !!pr && !!pr.until && propOpenKinds.includes(pr.status) && Date.now() >= propEndMs(pr) && !propDone(pr);
+const propLive = pr => !!pr && !!pr.until && propOpenKinds.includes(pr.status) && Date.now() < propEndMs(pr) && !propDone(pr);
+// "Thursday, January 7 at 12:00 PM". tz: the reader's own time zone; when it differs from the studio's, it says which one it is.
+function endSay(pr, tz) {
+  const ms = propEndMs(pr) - (pr.endsAt ? 0 : 6e4), z = zoneOk(tz) ? tz : studioTz(), f = (o, q) => new Intl.DateTimeFormat('en-US', Object.assign(q ? { timeZone: q } : {}, o)).format(ms).replace(/\u202f/g, ' '), y = new Date(ms).getFullYear() !== new Date().getFullYear() && Math.abs(ms - Date.now()) > 90 * 864e5;
+  const T = { hour: 'numeric', minute: '2-digit' }, away = studioTz() && z !== studioTz() && f(T, z) !== f(T, studioTz()), zone = away ? ' ' + ((new Intl.DateTimeFormat('en-US', { timeZone: z, timeZoneName: 'short' }).formatToParts(ms).find(x => x.type === 'timeZoneName') || {}).value || '') : '';
+  return `${f(Object.assign({ weekday: 'long', month: 'long', day: 'numeric' }, y ? { year: 'numeric' } : {}), z)} at ${f(T, z)}${zone}`;
+}
+const endShort = pr => { const s = endSay(pr).split(' at '); return `${fmtD(pr.until)}${pr.endsAt ? ', ' + s[1] : ''}`; };
+const endHold = pr => (propNeedsPay(pr) ? 'sign and pay' : pr.endsAt && !propInv(pr) ? 'sign and pay the first payment' : 'sign');
+const docProp = (kind, id) => S.proposals.find(q => (kind === 'proposal' ? q.id === id : kind === 'invoice' ? q.invoiceId === id : q.contractId && (q.contractId === id || (S.contracts.find(c => c.id === id && c.kind === 'extra') || {}).parentId === q.contractId))) || null;
+// An invoice whose proposal has ended: it cannot be paid, and nobody is reminded about it. (`shut` is set by the server for someone who pays on their own link.)
+const invShut = inv => !!inv && (inv.shut === true || propEnded(docProp('invoice', inv.id)));
+// Signed but not paid in time: the date counts as open again. Opening the proposal again takes it back.
+const dateLetGo = p => !S.invoices.some(i => i.projectId === p.id && i.schedule.some(x => x.paidAt)) && S.proposals.some(q => q.projectId === p.id && q.endsAt && propEnded(q));
+// The studio hears once when one ends.
+function propsEnded() {
+  let changed = false; for (const pr of S.proposals) { if (!pr.endsAt || pr.endTold === pr.endsAt || !propEnded(pr)) continue; const p = proj(pr.projectId); pr.endTold = pr.endsAt; changed = true; if (!p || p.status !== 'active') continue;
+    const why = pr.status === 'accepted' ? 'They signed and did not pay in time' : 'They did not sign in time'; log(p, 'proposal', `Proposal ended: ${pr.title}. ${why}.`); autoLog(p, 'Closed their proposal', why, 'do'); emit('proposal.ended', p, { title: pr.title, signed: pr.status === 'accepted', date: p.eventDate || '' }); }
+  return changed;
+}
 function sendProposal(pr, opt = {}) {
-  const p = proj(pr.projectId); if (pr.final) finalSend(pr, opt); pr.status = 'sent'; pr.sentAt = opt.ts || nowISO();
+  const p = proj(pr.projectId); if (pr.final) finalSend(pr, opt); { const over = propEnded(pr); pr.status = 'sent'; pr.sentAt = opt.ts || nowISO(); if (over && pr.endRule) propEndClear(pr); propClock(pr, 'sent'); }
   log(p, 'proposal', `Proposal ${opt.word || 'sent'}: ${pr.title}`, opt.ts);
   if (!opt.silent) advance(p, 'proposal');
 }
 // The agreement behind a proposal, with this invoice's figures in it, its own added wording, and every extra document that goes with it.
 function proposalContract(pr, p, inv, opt = {}) {
-  const c = newContract(p, pr.contractTplId, Object.assign({}, opt, { signWho: pr.signWho, vals: pr.vals, inv })); pr.contractId = c.id; (pr.clauses || []).forEach(t => clauseIn(c, t)); (pr.extras || []).forEach(x => newExtra(p, x, c, pr.signWho)); sendContract(c, opt);
+  const c = newContract(p, pr.contractTplId, Object.assign({}, opt, { signWho: pr.signWho, vals: pr.vals, inv })); pr.contractId = c.id; (pr.clauses || []).forEach(t => clauseIn(c, t)); (pr.extras || []).forEach(x => newExtra(p, x, c, pr.signWho, pr.vals)); sendContract(c, opt);
   S.contracts.filter(x => x.withProposal === pr.id).forEach(x => { x.parentId = c.id; if (x.status === 'draft' && !opt.ts) sendThird(x); }); return c;
 }
 /* Final proposals: the studio has settled everything (package, add-ons, plan), so there is nothing to choose. The invoice is made at once as a draft
@@ -522,20 +737,29 @@ function finalSend(pr, opt = {}) {
 }
 const finalLocked = pr => { const c = S.contracts.find(x => x.id === pr.contractId), inv = S.invoices.find(i => i.id === pr.invoiceId), any = x => x && (x.clientSig || (signersOf(x) || []).some(s => s.sig)); return pr.status === 'accepted' || any(c) || (c && extrasOf(c).some(any)) || !!(inv && inv.schedule.some(x => x.paidAt)); };
 // Taking a final proposal back to change it: the client's link says it is being updated, and the agreement is written again when it goes out.
-function finalBack(pr) { if (finalLocked(pr)) return false; const c = S.contracts.find(x => x.id === pr.contractId); if (c) { S.contracts.filter(x => x.withProposal === pr.id && !x.clientSig).forEach(x => { x.status = 'draft'; delete x.parentId; }); S.contracts = S.contracts.filter(x => x !== c && !(x.kind === 'extra' && x.parentId === c.id)); } pr.contractId = null; pr.status = 'draft'; pr.sentAt = null; pr.viewedAt = null; delete pr.mailId; log(proj(pr.projectId), 'proposal', 'Proposal taken back to change it'); return true; }
+function finalBack(pr) { if (finalLocked(pr)) return false; const c = S.contracts.find(x => x.id === pr.contractId); if (c) { S.contracts.filter(x => x.withProposal === pr.id && !x.clientSig).forEach(x => { x.status = 'draft'; delete x.parentId; }); S.contracts = S.contracts.filter(x => x !== c && !(x.kind === 'extra' && x.parentId === c.id)); } propUnclock(pr); pr.contractId = null; pr.status = 'draft'; pr.sentAt = null; pr.viewedAt = null; delete pr.mailId; log(proj(pr.projectId), 'proposal', 'Proposal taken back to change it'); return true; }
 
 /* Extra documents that go out with a contract (kind 'extra', parentId the contract): a release, an NDA, a second agreement. who: 'client' (the same
    people who sign the contract), 'all' (them, one more named person, and the studio) or 'studio' (the client only reads it). Everyone signs all of
    theirs in one visit, before the payment. The booking counts once the contract and every one of these is signed. */
 const extrasOf = c => S.contracts.filter(x => x.kind === 'extra' && x.parentId === c.id);
-const bundleDone = c => !!c.clientSig && extrasOf(c).every(x => x.clientSig || x.who === 'studio');
-function newExtra(p, d, main, signWho) {
+// Someone who signs on their own link does not hold the booking up.
+const bundleDone = c => !!c.clientSig && extrasOf(c).every(x => x.clientSig || x.who === 'studio' || !(signersOf(x) || [{}]).some(g => !g.sig && !g.py));
+function newExtra(p, d, main, signWho, vals) {
   const t = d.tplId && S.contractTpls.find(x => x.id === d.tplId), c = { id: uid('k'), projectId: p.id, kind: 'extra', parentId: main.id, who: ['client', 'all', 'studio'].includes(d.who) ? d.who : 'client', title: String(d.title || (t && t.name) || 'Document').slice(0, 120), body: d.body || (t && t.body) || '', bodyFinal: '', status: 'draft', signers: [], clientSig: null, studioSig: null, hash: '', audit: [{ ts: nowISO(), event: 'Attached to "' + main.title + '"' }], created: nowISO() };
-  if (c.who !== 'studio') { c.signers = contractSigners(p, signWho || (t && t.signWho)); if (c.who === 'all' && String(d.third || '').trim()) c.signers.push({ id: uid('sg'), name: String(d.third).trim().slice(0, 120), sig: null, role: 'other' }); }
-  if (t && (t.blanks || []).length) { c.blanks = clone(t.blanks); c.vals = {}; c.blanks.forEach(b => { const v = b.auto ? blankVal(blankAuto(b, p)) : ''; if (v) c.vals[b.id] = v; }); } S.contracts.push(c); return c;
+  if (c.who !== 'studio') { c.signers = contractSigners(p, signWho || (t && t.signWho)); if (c.who === 'all') addOther(p, c, d); }
+  if (t) { docLook(c, t); blanksIn(c, t, p, vals); } S.contracts.push(c); return c;
 }
-// Wording added to one contract only. It goes before the signature lines, or at the end.
-function clauseIn(c, text) { const t = String(text || '').trim(); if (!t) return; const L = c.body.split('\n'), i = L.findIndex(l => /\{\{sign\.(all|client|partner|studio|other)\}\}/.test(l)); let at = i < 0 ? L.length : i; if (i > 0) { let j = i - 1; while (j >= 0 && !L[j].trim()) j--; if (j > 0 && /^#{1,2}\+? /.test(L[j])) at = j; } L.splice(at, 0, '', t, ''); c.body = L.join('\n'); }
+// Wording added to one contract only. It goes above the Signatures heading (or the signature lines), or at the end when there is neither.
+const SIG_HEAD = /^(?:(?:section |article )?[\divxl]{1,4}[.):]?\s*)?(?:signatures?|signature page|sign(?:ing)? here|agreed and signed|acceptance and signatures?|signed by(?: the parties)?|in witness whereof)\b/i;
+const sigHead = l => { const s = fmtStrip(l).replace(/^(?:#\+|#{1,2}|~|-)\s*/, '').replace(/^\{al:\w+\}/, '').replace(/[*_]+/g, '').trim(); return !!s && !/\{\{sign/.test(s) && SIG_HEAD.test(s) && (/^in witness/i.test(s) || s.length < 60); };
+function clauseIn(c, text) {
+  const t = String(text || '').trim(); if (!t) return; const L = c.body.split('\n'), i = L.findIndex(l => /\{\{sign\.(all|client|partner|studio|other)\}\}/.test(l)), end = i < 0 ? L.length : i; let at = end;
+  if (i > 0) { let j = i - 1; while (j >= 0 && !L[j].trim()) j--; if (j > 0 && /^#{1,2}\+? /.test(L[j])) at = j; }
+  // The last such heading before the lines, when only signing words sit between them (never a heading far up in the terms).
+  for (let j = end - 1, n = 0; j > 0 && n < 14; j--) { if (!L[j].trim()) continue; n++; if (sigHead(L[j])) { at = j; break; } if (/^# |^#\+ /.test(L[j])) break; }
+  L.splice(at, 0, '', t, ''); c.body = L.join('\n');
+}
 
 /* A place to sign inside the text, next to one section: {{sign.here}} for everyone who signs, {{sign.here.client}} or {{sign.here.partner}} for one of
    them. Each person signs only their own, and cannot finish until every one of theirs is signed. */
@@ -552,20 +776,27 @@ function selectProposal(pr, packageId, addonIds, opt = {}) {
   if (oldI) S.invoices = S.invoices.filter(i => i !== oldI);
   if (opt.planId && (pr.planIds || []).concat(pr.planTplId).includes(opt.planId) && S.planTpls.some(t => t.id === opt.planId)) { if (opt.planId !== pr.planTplId) { pr.planIds = [...new Set((pr.planIds || []).concat(pr.planTplId))]; pr.planTplId = opt.planId; } }
   pr.selected = { packageId, addonIds: addonIds || [] }; p.packageId = packageId;
-  const items = [{ desc: `${pk.name}: ${pkgFlat(pk)}`, qty: 1, price: pk.price, pkgId: pk.id }].concat((addonIds || []).map(id => S.addons.find(a => a.id === id)).filter(Boolean).map(a => ({ desc: a.name, qty: 1, price: a.price, addId: a.id })));
+  const items = [{ desc: pk.name, inc: pkgLines(pk), qty: 1, price: pk.price, pkgId: pk.id }].concat((addonIds || []).map(id => S.addons.find(a => a.id === id)).filter(Boolean).map(a => ({ desc: a.name, qty: 1, price: a.price, addId: a.id })));
   const inv = newInvoice(p, { title: pk.name, items, planTplId: pr.planTplId, ts: opt.ts }); inv.held = pr.id; pr.invoiceId = inv.id; if (pkgMonthly(pk)) inv.monthly = pkgMonthly(pk);
   // The agreement goes out now, with this invoice's figures in it. The invoice itself waits as a draft: nothing is owed until the agreement is signed.
   if (pr.autopayMust) inv.autopayMust = true;
   if (S.contractTpls.length && pr.contractTplId !== '__none') { proposalContract(pr, p, inv, opt); log(p, 'proposal', `Chose ${pk.name} in the proposal. Waiting for the signature.`, opt.ts); }
   else acceptProposal(pr, opt);
 }
+/* When one of several open proposals is signed, the others close: their waiting invoice and unsigned agreement go, and the client no longer sees them.
+   Nothing that anyone has signed or paid is touched, and one marked "keep" stays open. "Open it again" makes it a draft. */
+function closeOthers(p, pr) {
+  S.proposals.filter(x => x !== pr && x.projectId === p.id && !x.keep && (x.status === 'sent' || x.status === 'viewed')).forEach(x => { if (finalLocked(x)) return; dropWaiting(x); x.status = 'closed'; x.closedAt = nowISO(); log(p, 'proposal', `Closed "${x.title}", because they signed "${pr.title}"`); });
+}
+function dropWaiting(x) { const c = S.contracts.find(y => y.id === x.contractId); if (c) S.contracts = S.contracts.filter(y => y !== c && !(y.kind === 'extra' && y.parentId === c.id)); S.contracts.filter(y => y.withProposal === x.id && !y.clientSig).forEach(y => { y.status = 'draft'; delete y.parentId; }); x.contractId = null; if (!x.final) { S.invoices = S.invoices.filter(i => !(i.id === x.invoiceId && i.held)); x.invoiceId = null; x.selected = null; } }
+function reopenProposal(x) { if (x.status !== 'closed') return false; x.status = 'draft'; propUnclock(x); x.sentAt = null; x.viewedAt = null; delete x.closedAt; delete x.mailId; log(proj(x.projectId), 'proposal', `Opened "${x.title}" again`); return true; }
 // Signed (or there was nothing to sign): the proposal counts as accepted, and its invoice goes out.
 function acceptProposal(pr, opt = {}) {
   if (pr.status === 'accepted') return; const p = proj(pr.projectId), inv = S.invoices.find(i => i.id === pr.invoiceId), k = pr.selected && pkg(pr.selected.packageId);
   if (inv && inv.held) { delete inv.held; if (inv.status === 'draft') { if (!inv.custom && !inv.schedule.some(x => x.paidAt)) { if (!opt.ts) { const td = today(), nd = spreadDue(inv.schedule.map(x => x.due || td), td); inv.schedule.forEach((x, i) => { x.due = nd[i]; }); } } sendInvoice(inv, opt); } }
   // The monthly part: its own invoice every month, sent a week ahead so the first one is due a month from today. "Does not repeat" on the invoice stops it.
   if (inv && inv.monthly && !inv.recur && !opt.ts) inv.recur = { months: 1, next: addDays(addMonths(today(), 1), -7), title: `${inv.title.replace(/,? monthly$/i, '')}, monthly payment`, items: [{ desc: `${inv.title.replace(/,? monthly$/i, '')}, monthly payment`, qty: 1, price: inv.monthly }] };
-  pr.status = 'accepted'; pr.acceptedAt = opt.ts || nowISO();
+  pr.status = 'accepted'; pr.acceptedAt = opt.ts || nowISO(); if (pr.selected && pr.selected.packageId) p.packageId = pr.selected.packageId; closeOthers(p, pr);
   log(p, 'proposal', `Proposal accepted: ${k ? k.name : pr.title}`, opt.ts);
   if (!opt.ts) emit('proposal.accepted', p, { package: k ? k.name : '', total: inv ? invTotals(inv).total : 0 });
 }
@@ -673,21 +904,24 @@ function leadLooksFake(form, answers) {
   if (d.phone && !phoneReal(d.phone)) return 'Please enter a real phone number, with the area code.';
   return '';
 }
-/* opt.join: the form has a calendar step, so a booking may have made this person's lead a moment ago. Their answers go
-   onto that lead instead of making a second one. */
+/* One person, one open lead: see openLead. */
 function submitLeadForm(form, answers, opt = {}) {
   const d = formLeadData(form, answers); let p = null;
-  if (opt.join && d.email) {
-    const c = contactByEmail(d.email);
-    p = (c && S.projects.find(x => x.contactId === c.id && x.status === 'active' && Date.now() - new Date(x.created).getTime() < 6 * 36e5 && S.appts.some(a => a.projectId === x.id) && !S.formSends.some(s => s.projectId === x.id && s.formId === form.id))) || null;
-  }
   // The same person sending the same form again within a day updates their lead; it does not make a second one.
-  if (!p && d.email && (form.spam || {}).dup !== false) {
-    const c = contactByEmail(d.email), old = c && S.projects.find(x => x.contactId === c.id && x.status === 'active' && Date.now() - new Date(x.created).getTime() < 864e5 && S.formSends.some(s => s.projectId === x.id && s.formId === form.id && !s.part));
+  if (d.email && (form.spam || {}).dup !== false) {
+    const ids = new Set(contactsByEmail(d.email).map(c => c.id)), old = ids.size && S.projects.find(x => ids.has(x.contactId) && x.status === 'active' && Date.now() - new Date(x.created).getTime() < 864e5 && S.formSends.some(s => s.projectId === x.id && s.formId === form.id && !s.part));
     if (old) { const fs = S.formSends.filter(s => s.projectId === old.id && s.formId === form.id).pop(); fillLead(old, d); formExtras(old, form, answers, d); fs.answers = answers; fs.submittedAt = nowISO(); log(old, 'form', `Sent "${form.name}" again`); return old; }
   }
-  if (p) { fillLead(p, Object.assign({ viaForm: true }, d)); log(p, 'form', `Answered "${form.name}"`); }
-  else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, pipe: form.pipe });
+  // Somebody who is already an open lead, however old, or who booked a call before filling this in: their answers go on that lead.
+  // Two different people asking about two different dates from one address (a planner, say) stay two leads. With "one lead per person" off, only a call joins them.
+  if (!p && d.email) {
+    const o = openLead(d.email, { pipe: form.pipe || '' }), nm = o && nameKey(contactOf(o).name).split(' ')[0];
+    if (o && ((form.spam || {}).dup !== false || callAhead(o)) && !(d.eventDate && o.eventDate && d.eventDate !== o.eventDate && nm && d.name && nm !== nameKey(d.name).split(' ')[0])) p = o;
+  }
+  if (p) {
+    const booked = callAhead(p) && !S.formSends.some(s => s.projectId === p.id); fillLead(p, Object.assign({ viaForm: true }, d)); wakeLead(p, `they sent "${form.name}"`); log(p, 'form', `Answered "${form.name}"`);
+    if (!booked && Date.now() - new Date(p.created).getTime() > 6 * 36e5) { p.againAt = nowISO(); if (!opt.quiet) emit('lead.again', p, { form: form.name }); }
+  } else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, pipe: form.pipe });
   formExtras(p, form, answers, d);
   S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers });
   return p;
@@ -702,9 +936,16 @@ function finishLeadForm(form, answers, fs) {
 }
 
 /* ---------- email ---------- */
+// What an email that goes with one document can say about it: the button, and for an invoice its number, the next payment and when it is due.
+function docFields(f, link) {
+  const x = fileFields(f, link), inv = f && f.kind === 'invoice' && S.invoices.find(i => i.id === f.id); if (!inv) return x; const n = (inv.schedule || []).find(y => !y.paidAt);
+  return Object.assign(x, { 'invoice.number': inv.number, 'payment.amount': money(n ? n.amount : invTotals(inv).total), 'payment.label': n ? n.label : '', 'payment.due': n && n.due ? (n.due <= today() ? 'today' : fmtD(n.due)) : 'today' });
+}
 function sendEmail(p, m, opt = {}) {
   const c = contactOf(p), mode = S.settings.email.mode, gmail = mode === 'gmail', sig = String(S.settings.email.signature || '').trim();
   if (sig && !opt.noSig && !String(m.body).includes(sig)) m = Object.assign({}, m, { body: String(m.body).replace(/\s+$/, '') + '\n\n' + sig });   // the studio's signature, once
+  // Anything still waiting to fill in (a button added in the Send window, a signature) fills in here, so a button always leaves with a real address.
+  if (/\{\{/.test(m.body + m.subject)) { const x = Object.assign({}, m.link ? { 'portal.link': m.link } : {}, docFields(m.file, m.link || (typeof PORTAL_BASE === 'string' && p.portalToken ? PORTAL_BASE + '/p/' + p.portalToken : ''))); m = Object.assign({}, m, { body: fill(m.body, p, x), subject: fill(m.subject, p, x) }); }
   const msg = { id: uid('m'), projectId: p.id, dir: 'out', to: m.to || c.email, subject: m.subject, body: mailBtns(m.body), ts: opt.ts || nowISO(), auto: !!opt.auto, status: opt.hold || (opt.ask && mode !== 'log' && autoLevel() === 'ask') ? 'queued' : mode === 'live' ? 'sending' : gmail ? (opt.auto ? 'queued' : 'sending') : 'logged', read: true };
   if (opt.auto && !opt.quiet && !opt.ts) (autoLog(p, `${msg.status === 'queued' ? 'Got an email ready:' : msg.status === 'logged' ? 'Wrote, but could not send because your email is not connected:' : 'Emailed'} "${m.subject}"`, opt.why || 'An automatic email', 'send') || {}).mid = msg.id;
   S.messages.push(msg);
@@ -712,7 +953,7 @@ function sendEmail(p, m, opt = {}) {
     if (!p.firstResponseAt) p.firstResponseAt = msg.ts;
     advance(p, 'responded');
   }
-  log(p, 'email', `${opt.auto ? 'Automated email' : 'Email'}${msg.status === 'queued' ? ' waiting for your approval' : ''}: ${m.subject}`, opt.ts);
+  log(p, 'email', msg.status === 'logged' && !opt.ts ? `Not sent, your email is not connected: ${m.subject}` : `${opt.auto ? 'Automated email' : 'Email'}${msg.status === 'queued' ? ' waiting for your approval' : ''}: ${m.subject}`, opt.ts);
   return msg;
 }
 /* An email that did not go out must never look sent. A document keeps the id of the email it went with (mailId); docFailed says that email failed
@@ -776,9 +1017,20 @@ const TASK_RULES = [
   { id: 'form_wait', label: 'A questionnaire is not filled in', unit: 'days after it was sent', days: 7 },
   { id: 'wedding_prep', label: 'An event is coming up', unit: 'days before the event', days: 7 }
 ];
-function taskRule(id) { if (/^own_/.test(String(id))) { const o = (S.settings.taskRulesOwn || []).find(r => 'own_' + r.id === id); return { on: !!o && o.on !== false, days: o ? Math.max(0, Number(o.days) || 0) : 0 }; }
+function taskRule(id) { if (id === 'pay_call') return { on: true, days: 0 }; if (/^own_/.test(String(id))) { const o = (S.settings.taskRulesOwn || []).find(r => 'own_' + r.id === id); return { on: !!o && o.on !== false, days: o ? Math.max(0, Number(o.days) || 0) : 0 }; }
   const d = TASK_RULES.find(r => r.id === id) || {}, s = (S.settings.taskRules || {})[id] || {}; return { on: s.on !== false, days: s.days != null && s.days !== '' ? Math.max(0, Number(s.days) || 0) : (d.days || 0) }; }
 /* Everything that calls for a reminder right now: one entry per lead, proposal, contract, payment or questionnaire. */
+/* How long to keep asking about a late payment: reminders.late is a list of days ([1, 7, 14]). An account that never chose one keeps the
+   single email it always had (reminders.after). lateStep says which email is due now, or -1. When several came due at once only the newest is sent.
+   reminders.from is the day the schedule was chosen: anything that would have gone out before then is left alone, so switching it on never sends a burst. */
+const lateDays = () => { const r = S.settings.reminders || {}; return Array.isArray(r.late) ? r.late.map(Number).filter(n => n > 0).sort((a, b) => a - b).slice(0, 6) : null; };
+function lateStep(part, td) {
+  const r = S.settings.reminders || {}, l = lateDays(), late = dayDiff(td, part.due), m = part.rem || {}, sent = m.lateN || (m.late ? 1 : 0); if (part.paidAt || !part.due) return -1;
+  if (!l) return late > r.after && !m.late ? 0 : -1;
+  let at = -1; l.forEach((n, i) => { if (late >= n && i >= sent && (!r.from || addDays(part.due, n) >= r.from)) at = i; }); return at;
+}
+// Every email in the schedule went out and it is still not paid: three days later it is time to call.
+function lateCall(part, td) { const r = S.settings.reminders || {}, l = lateDays(), m = part.rem || {}; return !!(r.on && r.call && l && l.length && !part.paidAt && part.due && (m.lateN || 0) >= l.length && dayDiff(td, part.due) >= l[l.length - 1] + 3); }
 function smartWanted(td) {
   const out = [], R = {}, ok = p => p && p.status === 'active', who = p => coupleName(contactOf(p)), since = iso => dayDiff(td, iso ? dayOf(iso) : td);
   TASK_RULES.forEach(r => { R[r.id] = taskRule(r.id); });
@@ -795,10 +1047,11 @@ function smartWanted(td) {
     if (R.countersign.on && c.status === 'signed') add('countersign', c.id, p, `Countersign the contract for ${who(p)}`);
   }
   for (const inv of S.invoices) {
-    const p = proj(inv.projectId); if (inv.status === 'draft' || !ok(p)) continue;
+    const p = proj(inv.projectId); if (inv.status === 'draft' || !ok(p) || invShut(inv)) continue;
     for (const part of inv.schedule) {
       if (part.paidAt || !part.due) continue; const dd = dayDiff(part.due, td);
       if (R.pay_upcoming.on && dd >= 0 && dd <= R.pay_upcoming.days) add('pay_upcoming', part.id, p, `Payment coming up: ${money(part.amount)} from ${who(p)} on ${fmtD(part.due)}`, part.due);
+      if (dd < 0 && lateCall(part, td)) { add('pay_call', part.id, p, `Call ${who(p)} about the late payment of ${money(part.amount)}`); continue; }
       if (R.pay_overdue.on && dd < 0 && -dd >= R.pay_overdue.days) add('pay_overdue', part.id, p, `Collect the overdue payment of ${money(part.amount)} from ${who(p)}`);
     }
   }
@@ -845,11 +1098,52 @@ function dropMail(id) { const t = S.emailTpls.find(x => x.id === id); if (!t || 
 
 /* ---------- workflows ---------- */
 const UNIT = { minutes: 6e4, hours: 36e5, days: 864e5 };
-const TRIGGERS = { lead_created: 'A new lead arrives', stage_entered: 'A lead enters a stage', contract_sent: 'A contract is sent', contract_signed: 'A contract is signed', payment_received: 'A payment is received', appointment_booked: 'A call or session is booked', appointment_ended: 'A call or session ends', form_submitted: 'A form is submitted', invoice_sent: 'An invoice is sent', proposal_accepted: 'A proposal is accepted', message_received: 'The client sends a message', payment_failed: 'A payment fails', appointment_cancelled: 'A call or session is cancelled', appointment_rescheduled: 'A call or session is moved', tag_added: 'A tag is added to the contact', marked_lost: 'A lead is marked lost', no_reply: 'A lead has not replied for some days', before_date: 'A date is coming up', manual: 'Started by hand' };
+const TRIGGERS = { lead_created: 'A new lead arrives', stage_entered: 'A lead enters a stage', contract_sent: 'A contract is sent', contract_signed: 'A contract is signed', payment_received: 'A payment is received', appointment_booked: 'A call or session is booked', appointment_ended: 'A call or session ends', form_submitted: 'A form is submitted', invoice_sent: 'An invoice is sent', proposal_accepted: 'A proposal is accepted', message_received: 'The client sends a message', payment_failed: 'A payment fails', appointment_cancelled: 'A call or session is cancelled', appointment_rescheduled: 'A call or session is moved', tag_added: 'A tag is added to the contact', marked_lost: 'A lead is marked lost', no_reply: 'A lead has not replied for some days', before_date: 'A date is coming up', recording_ready: 'A new recording is ready', group_call: 'A group call is starting', manual: 'Started by hand' };
 const STEP_TYPES = { email: 'Send email', task: 'Create task', text: 'Send text message', claude: 'Leave a job for Claude', form: 'Send questionnaire', send: 'Send a link, file or document', stage: 'Move to stage', tag: 'Tag the contact', meta: 'Send event to Meta', app: 'Do something in another app' };
 // Steps the workflow map adds. A workflow has no limit on steps, and an "If / else" step sends the client down one of two paths.
 const STEP_MORE = { quote: 'Create a proposal', if: 'If / else', wait: 'Wait', until: 'Wait until something happens', note: 'Add a note', untag: 'Remove a tag', list: 'Add to the email list', start: 'Start another workflow', stop: 'End this workflow' };
 const STEP_ALL = Object.assign({}, STEP_TYPES, STEP_MORE);
+/* Workflows that are not about one lead. A recording that is ready, and a repeating group call. Their runs have no project (run.studio), so they can only
+   use steps that need nobody: another app, a task, a job for Claude, a wait and an end. What they know is in run.ctx, filled in by studioFill. */
+const WF_STUDIO = { recording_ready: ['recording.name', 'recording.link', 'recording.transcript', 'recording.when', 'recording.lead'], group_call: ['call.name', 'call.link', 'call.when'] };
+const STUDIO_STEPS = ['app', 'task', 'claude', 'wait', 'stop'];
+const wfStudio = w => !!(w && w.trigger && WF_STUDIO[w.trigger.type]);
+const studioFill = (text, run) => { const st = S.settings.studio || {}, x = Object.assign({ 'studio.name': st.name || '', 'studio.owner': st.owner || '' }, run.ctx); return String(text == null ? '' : text).replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, k) => (x[k] != null ? x[k] : '')); };
+// key: what this run is about. The same recording or the same call on the same day never starts it twice.
+function startStudioRun(w, ctx, key) {
+  if (key && S.runs.some(r => r.wfId === w.id && r.key === key)) return null;
+  const run = { id: uid('r'), wfId: w.id, name: w.name, studio: true, key: key || '', ctx, projectId: '', startedAt: nowISO(), status: 'active', steps: w.steps.map(s => Object.assign(clone(s), { status: 'pending', dueAt: null, doneAt: null })) };
+  S.runs.push(run); autoLog(null, `Started the workflow "${w.name}"`, ctx['recording.name'] || ctx['call.name'] || (TRIGGERS[w.trigger.type] || '')); return run;
+}
+function studioRun(run) {
+  let ch = false; for (let n = 0; n < 60; n++) {
+    const s = run.steps.find(x => x.status === 'pending'); if (!s) { run.status = 'done'; return true; }
+    if (!STUDIO_STEPS.includes(s.type) || s.in) { s.status = 'skipped'; ch = true; continue; }
+    if (!s.dueAt) { const last = run.steps.filter(x => x.doneAt).map(x => x.doneAt).sort().pop() || run.startedAt, d = s.delay || {}; s.dueAt = new Date(new Date(last).getTime() + (Number(d.n) || 0) * (UNIT[d.unit] || 0)).toISOString(); ch = true; }
+    if (new Date(s.dueAt).getTime() > Date.now()) return ch;
+    if (s.type === 'app') { const args = {}; Object.entries(s.args || {}).forEach(([k, v]) => { args[k] = studioFill(v, run); }); emit('action.app', null, { tool: s.tool || '', account: s.account || '', slot: s.slot || '', args, types: s.types || {}, id: run.id + '.' + s.id }); autoLog(null, stepText(s), run.name, 'send'); }
+    else if (s.type === 'task' || s.type === 'claude') { const t = addTask({ title: studioFill(s.title, run), projectId: '', due: addDays(today(), s.type === 'task' ? Number(s.dueIn) || 0 : 0), auto: true }); if (s.type === 'claude') t.forClaude = true; }
+    else if (s.type === 'stop') run.steps.forEach(x => { if (x !== s && x.status === 'pending') x.status = 'skipped'; });
+    s.status = 'done'; s.doneAt = nowISO(); ch = true;
+  }
+  return ch;
+}
+/* A recording arrived from Zoom or another tool. slot: which Zoom account it came from ("me", a host, or an extra account). Old ones brought in by an import start nothing. */
+function recordingReady(d) {
+  const at = Date.parse(d.at || '') || Date.now(); if (Date.now() - at > 7 * 864e5) return 0; const p = d.projectId && proj(d.projectId), t = nameKey(d.title); let n = 0;
+  S.workflows.filter(w => w.active && w.trigger.type === 'recording_ready').forEach(w => { const has = nameKey(w.trigger.nameHas), acct = w.trigger.acct || ''; if ((has && !t.includes(has)) || (acct && acct !== (d.slot || ''))) return;
+    if (startStudioRun(w, { 'recording.name': String(d.title || 'Recording').slice(0, 160), 'recording.link': d.url || '', 'recording.transcript': d.transcript || '', 'recording.when': fmtD(ymd(new Date(at))) + ' at ' + hm12(new Date(at).getHours() * 60 + new Date(at).getMinutes()), 'recording.lead': p ? coupleName(contactOf(p)) : '' }, 'rec:' + String(d.key || d.url || '').slice(0, 200))) n++; });
+  return n;
+}
+/* "A group call is starting". The owner lists the days and times once. It starts so many minutes before, and a run that comes round up to ten minutes late still counts. */
+const callTimes = t => (Array.isArray(t.times) ? t.times : []).filter(x => x && /^[0-6]$/.test(String(x.day)) && /^\d\d:\d\d$/.test(x.time || ''));
+function groupCalls() {
+  let ch = false; const now = new Date(); S.workflows.filter(w => w.active && w.trigger.type === 'group_call').forEach(w => callTimes(w.trigger).forEach(x => { const early = Math.max(0, Math.min(1440, Number(w.trigger.before) || 0));
+    for (const add of [0, 1]) { const day = addDays(today(), add); if (pd(day).getDay() !== Number(x.day)) continue; const start = new Date(pd(day).getTime()); start.setHours(0, hm(x.time), 0, 0); const wait = now - (start.getTime() - early * 6e4); if (wait < 0 || wait >= 10 * 6e4) continue;
+      if (startStudioRun(w, groupCtx(w.trigger, x.time), `call:${day}T${x.time}`)) ch = true; } }));
+  return ch;
+}
+const groupCtx = (t, time) => ({ 'call.name': t.callName || 'Group call', 'call.link': /^https?:\/\//i.test(t.link || '') ? t.link : '', 'call.when': hm12(hm(time)) });
 // What an "If / else" step can check. The second item says what the check needs: a stage, some words, or a number.
 const WF_TESTS = { stage: ['Stage is', 'stage'], not_stage: ['Stage is not', 'stage'], booked: ['Has booked'], not_booked: ['Has not booked'], tag: ['Has the tag', 'text'], no_tag: ['Does not have the tag', 'text'], replied: ['Has replied since this workflow started'], not_replied: ['Has not replied since this workflow started'], paid: ['Has paid something'], not_paid: ['Has paid nothing'], form_done: ['Has filled in this form', 'form'], not_form_done: ['Has not filled in this form', 'form'], call: ['Has a call or session coming up'], no_call: ['Has no call or session coming up'], signed: ['Has signed a contract'], not_signed: ['Has not signed a contract'], has_date: ['Has an event date'], no_date: ['Has no event date'], date_open: ['Their date is open'], date_taken: ['Their date is taken'], place: ['Is in this state or country', 'text'], no_place: ['Did not say where it is'], near: ['Miles from home: up to', 'number'], far: ['Miles from home: more than', 'number'], date_within: ['Event is within this many days', 'number'], source: ['Lead source or ad contains', 'text'], answer: ['Any answer or detail contains', 'text'], said: ['Gave this exact answer', 'answer'] };
 function wfTest(t, p, run) {
@@ -885,7 +1179,8 @@ function wfTestText(t) { const d = WF_TESTS[t.k]; if (!d) return ''; if (t.k ===
   return d[0] + (d[1] === 'stage' ? ' ' + stage(t.v).name : d[1] ? ' ' + (t.v == null ? '' : t.v) : ''); }
 // A step inside a path is left out when the client went down the other path (or when the "If" it hangs from was itself left out).
 function wfOffPath(run, s) { let cur = s; for (let n = 0; n < 30 && cur.in; n++) { const par = run.steps.find(x => x.id === cur.in); if (!par) return false; if (par.status === 'skipped') return true; if ((cur.path === 'no') === !!par.result) return true; cur = par; } return false; }
-const META_EVENTS = [['Lead', 'Lead'], ['Schedule', 'Schedule (call booked)'], ['Purchase', 'Purchase (with the booking value)']];
+// Meta's own events, most used first. metaSend in src/worker.js sends any of these by name.
+const META_EVENTS = [['Lead', 'Lead'], ['Schedule', 'Schedule (call booked)'], ['Purchase', 'Purchase (with the booking value)'], ['CompleteRegistration', 'Complete registration'], ['SubmitApplication', 'Submit application'], ['Contact', 'Contact'], ['InitiateCheckout', 'Initiate checkout'], ['AddPaymentInfo', 'Add payment info'], ['StartTrial', 'Start trial'], ['Subscribe', 'Subscribe'], ['ViewContent', 'View content'], ['AddToCart', 'Add to cart'], ['AddToWishlist', 'Add to wishlist'], ['CustomizeProduct', 'Customize product'], ['FindLocation', 'Find location'], ['Search', 'Search'], ['Donate', 'Donate']];
 const formDone = (p, id) => S.formSends.some(x => x.projectId === p.id && x.formId === id && (x.submittedAt || x.status === 'submitted' || x.status === 'completed'));
 /* "Wait until something happens": holds a client at this step until they do the thing, or until the longest wait is over (0 = as long as it takes). */
 const WF_UNTIL = { form: 'They fill in a form', signed: 'They sign the contract', paid: 'A payment comes in', call: 'They book a call or session', reply: 'They reply', booked: 'They book you' };
@@ -895,12 +1190,12 @@ function untilMet(s, p, run) {
   if (k === 'form') return s.formId ? formDone(p, s.formId) : S.formSends.some(x => x.projectId === p.id && x.submittedAt && x.submittedAt > run.startedAt);
   if (k === 'signed') return wfTest({ k: 'signed' }, p, run); if (k === 'booked') return !!p.bookedAt; if (k === 'reply') return repliedSince(p, since);
   if (k === 'paid') return S.invoices.some(i => i.projectId === p.id && (i.schedule || []).some(x => x.paidAt && x.paidAt > since));
-  if (k === 'call') return S.appts.some(a => a.projectId === p.id && a.status !== 'cancelled' && (!s.typeId || a.typeId === s.typeId) && (a.start >= remindLimit(0) || String(a.created || '') > since));
+  if (k === 'call') return S.appts.some(a => a.projectId === p.id && a.status !== 'cancelled' && (s.typeId ? apptIs(a, s.typeId) : !a.plain || !leadOpen(p)) && (a.start >= remindLimit(0) || String(a.created || '') > since));
   return true;
 }
 const untilText = s => { const f = s.until === 'form' || !s.until ? S.forms.find(x => x.id === s.formId) : null, t = s.until === 'call' && s.typeId ? S.settings.sessionTypes.find(x => x.id === s.typeId) : null; return (WF_UNTIL[s.until || 'form'] || '').toLowerCase().replace('a form', f ? '"' + f.name + '"' : 'any form').replace('a call or session', t ? '"' + t.name + '"' : 'a call or session') + (Number(s.max) > 0 ? `, or ${s.max} ${Number(s.max) === 1 ? 'day passes' : 'days pass'}` : ''); };
 // A workflow about bookings can name one booking type. With none named, "is booked" means sales calls, as it always has.
-function bookHit(tr, type, ctx) { if (!/^appointment_/.test(type)) return true; if (!tr.typeId) return !(type === 'appointment_booked' && ctx.plain); if (tr.typeId === ctx.typeId) return true; const t = S.settings.sessionTypes.find(x => x.id === tr.typeId); return !!t && !ctx.typeId && t.name.trim().toLowerCase() === String(ctx.title || '').trim().toLowerCase(); }
+function bookHit(tr, type, ctx) { if (!/^appointment_/.test(type)) return true; if (!tr.typeId) return !(type === 'appointment_booked' && ctx.plain); return apptIs({ typeId: ctx.typeId, title: ctx.title }, tr.typeId); }
 // Calls and sessions that finished in the last day start their workflows once. One that was cancelled, or already marked as missed, starts nothing.
 function apptsEnded() {
   const now = remindLimit(0), from = remindLimit(-24); let changed = false;
@@ -927,7 +1222,7 @@ function timeTriggers(td) {
   if (ws.some(w => w.trigger.type === 'no_reply')) S.messages.forEach(m => { if (!m.projectId) return; if (m.dir === 'in' || m.status === 'received') { if (m.ts > (lastIn[m.projectId] || '')) lastIn[m.projectId] = m.ts; } else if (m.status === 'sent' || m.status === 'logged') { if (m.ts > (lastOut[m.projectId] || '')) lastOut[m.projectId] = m.ts; } });
   for (const w of ws) { const days = Math.max(1, Number(w.trigger.days) || 3);
     for (const p of S.projects) { if (p.status !== 'active' || p.noAuto) continue; const seen = p.wfAt || {};
-      if (w.trigger.type === 'no_reply') { const out = lastOut[p.id]; if (!out || stage(p.stage).kind !== 'lead' || (lastIn[p.id] || '') > out || dayDiff(td, dayOf(out)) < days || seen[w.id] === out) continue; p.wfAt = Object.assign({}, seen, { [w.id]: out }); startRun(w, p, { force: !!w.again }); changed = true; }
+      if (w.trigger.type === 'no_reply') { const out = lastOut[p.id]; if (!out || (p.autoFrom && out < p.autoFrom) || stage(p.stage).kind !== 'lead' || (lastIn[p.id] || '') > out || dayDiff(td, dayOf(out)) < days || seen[w.id] === out) continue; p.wfAt = Object.assign({}, seen, { [w.id]: out }); startRun(w, p, { force: !!w.again }); changed = true; }
       else { const at = wfDate(p, w.trigger.field); if (!at || at < td || dayDiff(at, td) > days || seen[w.id] === at) continue; if (w.trigger.booked !== false && !p.bookedAt) continue; p.wfAt = Object.assign({}, seen, { [w.id]: at }); startRun(w, p, { force: true }); changed = true; } } }
   return changed;
 }
@@ -1000,7 +1295,7 @@ function sendRun(run, s, p, ts) {
   const m = SEND_MAIL[s.what] || SEND_MAIL.link; let doc = null; if (SEND_DOC[s.what]) { doc = sendDoc(s, p); if (!doc) { s.status = 'pending'; delete s.asked; return false; } }
   if (doc) { doc.via = 'email'; if (s.what === 'proposal') sendProposal(doc); else if (s.what === 'contract') sendContract(doc); else { sendInvoice(doc); emit('invoice.sent', p, { invoice: doc.number, total: invTotals(doc).total }); } }
   if (s.what === 'file' && s.fileId && !s.fileUrl) { p.given = (p.given || []).filter(x => x !== s.fileId).concat(s.fileId).slice(-40); }   // this client's own link may open this file, and nobody else's
-  const x = { 'send.link': sendLink(s, p) }, sent = sendEmail(p, { subject: runFill(s.subject || m[0], p, run, x), body: runFill(s.body || m[1], p, run, x) }, { auto: true, ts, quiet: true }); if (doc && sent) doc.mailId = sent.id; return true;
+  const x = Object.assign({ 'send.link': sendLink(s, p) }, doc ? fileFields({ kind: s.what, id: doc.id }, fill('{{portal.link}}', p)) : {}), sent = sendEmail(p, { subject: runFill(s.subject || m[0], p, run, x), body: runFill(s.body || m[1], p, run, x) }, { auto: true, ts, quiet: true }); if (doc && sent) doc.mailId = sent.id; return true;
 }
 function execStep(run, s, p, ts) {
   if (s.type === 'send') { if (sendRun(run, s, p, ts) === false) return false; }
@@ -1026,8 +1321,10 @@ function execStep(run, s, p, ts) {
   else if (s.type === 'start') { const w = S.workflows.find(x => x.id === s.wfId); if (w && w.id !== run.wfId) startRun(w, p); }
   else if (s.type === 'stop') run.steps.forEach(x => { if (x !== s && x.status === 'pending') x.status = 'skipped'; });
   // These two leave the CRM, so the server sends them (see "workflow steps that reach outside" in src/worker.js). The id stops a repeat.
-  else if (s.type === 'meta') { const own = s.metaCustom != null ? metaName(s.metaCustom) : ''; emit('action.meta', p, own ? { name: own, custom: true, id: run.id + '.' + s.id } : { name: s.metaEvent || 'Lead', id: run.id + '.' + s.id }); }
-  else if (s.type === 'app') { const args = {}; Object.entries(s.args || {}).forEach(([k, v]) => { args[k] = fill(String(v == null ? '' : v), p); }); emit('action.app', p, { tool: s.tool || '', account: s.account || '', args, types: s.types || {}, id: run.id + '.' + s.id }); }   // sent through the studio's Composio account
+  else if (s.type === 'meta') { const own = s.metaCustom != null ? metaName(s.metaCustom) : '', nm = own || s.metaEvent || 'Lead', c = contactOf(p);
+    if (s.once) { if ((c.metaSent || {})[nm]) { s.status = 'skipped'; s.doneAt = nowISO(); s.note = 'Already sent for this person'; log(p, 'workflow', `"${nm}" was not sent to Meta again: it was already sent for this person`); return true; } c.metaSent = Object.assign({}, c.metaSent, { [nm]: nowISO() }); }
+    emit('action.meta', p, own ? { name: own, custom: true, id: run.id + '.' + s.id } : { name: nm, id: run.id + '.' + s.id }); }
+  else if (s.type === 'app') { const args = {}; Object.entries(s.args || {}).forEach(([k, v]) => { args[k] = fill(String(v == null ? '' : v), p); }); emit('action.app', p, { tool: s.tool || '', account: s.account || '', slot: s.slot || '', args, types: s.types || {}, id: run.id + '.' + s.id }); }   // sent through the studio's Composio account
   s.status = 'done'; s.doneAt = nowISO(); { const did = stepDid(s, p); if (did) { const a = autoLog(p, did[0], runWhy(run), did[1]) || {}, m = did[1] === 'send' ? S.messages[S.messages.length - 1] : null; if (m && m.auto && m.projectId === p.id) a.mid = m.id; } }
 }
 /* ---------- text messages ----------
@@ -1097,9 +1394,11 @@ function tick(force) {
   if (ensureStages()) changed = true;
   if (ensureTypes()) changed = true;
   if (apptsEnded()) changed = true;
+  if (groupCalls()) changed = true;
   const off = autoPaused();   // "Pause everything": what starts now is kept, and nothing goes out (see heldItems in auto.js)
   for (const run of S.runs) {
     if (run.status !== 'active' || off) continue;
+    if (run.studio) { if (studioRun(run)) changed = true; continue; }
     const p = proj(run.projectId);
     if (!p || (p.status !== 'active' && !(run.onLost && p.status === 'lost'))) { run.status = 'stopped'; changed = true; continue; }   // a workflow that starts on "marked lost" is the one kind that runs for a lost lead
     for (let guard = 0; guard < 400; guard++) {
@@ -1139,7 +1438,7 @@ function tick(force) {
     const n = newInvoice(p, { title: r.title || inv.title, items: clone(r.items || inv.items), discount: inv.discount && !r.items ? clone(inv.discount) : null, taxRate: inv.taxRate, notes: inv.notes });
     n.schedule = [{ id: uid('pp'), label: 'Payment', amount: invTotals(n).total, due: addDays(td, 7), paidAt: null, method: '' }]; n.recurFrom = inv.id; n.payLink = inv.payLink || '';
     sendInvoice(n); r.next = addMonths(r.next, Number(r.months) || 1); emit('invoice.sent', p, { invoice: n.number, total: invTotals(n).total });
-    const tpl = S.emailTpls.find(t => t.key === 'invoice'), x = { 'invoice.number': n.number, 'payment.amount': money(invTotals(n).total), 'payment.due': fmtD(n.schedule[0].due) };
+    const tpl = S.emailTpls.find(t => t.key === 'invoice'), x = { 'invoice.number': n.number, 'payment.amount': money(invTotals(n).total), 'payment.due': fmtD(n.schedule[0].due) }; Object.assign(x, fileFields({ kind: 'invoice', id: n.id }, fill('{{portal.link}}', p)));
     if (tpl) sendEmail(p, { subject: fill(tpl.subject, p, x), body: fill(tpl.body, p, x) }, { auto: true, ask: true, why: 'A repeating invoice came due' });
     changed = true;
   }
@@ -1148,22 +1447,25 @@ function tick(force) {
   if (taskReminders()) changed = true;
   if (!off && apptReminders()) changed = true;
   if (repliesDue()) changed = true;
+  if (propsEnded()) changed = true;
+  if (!off && lateFees(td)) changed = true;   // before the reminders, so the next one says the right amount
   const rem = S.settings.reminders;
   if (!off) for (const inv of S.invoices) {
-    if (inv.status === 'draft') continue; const p = proj(inv.projectId); if (!p || p.status !== 'active') continue;
+    if (inv.status === 'draft' || invShut(inv)) continue; const p = proj(inv.projectId); if (!p || p.status !== 'active') continue;
     for (const part of inv.schedule) {
       if (part.paidAt || !part.due) continue;
       const dd = dayDiff(part.due, td);
       /* Autopay is a test-mode demo only. On the hosted server it never runs, because it would record a payment no card made. */
       if (inv.autopay && dd <= 0 && typeof PORTAL_BASE !== 'string') { payPart(inv, part.id, { method: 'Autopay (test mode)' }); changed = true; continue; }
-      if (!rem.on || p.noAuto || (p.autopay && p.autopay.on && dd >= 0)) continue;
-      const kind = dd < -rem.after ? 'late' : (dd >= 0 && dd <= rem.before ? 'soon' : null);
-      if (kind && !(part.rem || {})[kind] && !(part.said && dayDiff(td, ymd(new Date(part.said.at))) < 7)) {   // they say it is on its way: give it a week
-        part.rem = Object.assign({}, part.rem, { [kind]: true });
+      if (!rem.on || p.noAuto || (p.autoFrom && part.due < dayOf(p.autoFrom)) || (p.autopay && p.autopay.on && dd >= 0)) continue;
+      const lateAt = dd < 0 ? lateStep(part, td) : -1, kind = lateAt >= 0 ? 'late' : (dd >= 0 && dd <= rem.before ? 'soon' : null);
+      if (kind && !(kind === 'soon' && (part.rem || {}).soon) && !(part.said && dayDiff(td, ymd(new Date(part.said.at))) < 7)) {   // they say it is on its way: give it a week
+        part.rem = Object.assign({}, part.rem, kind === 'late' ? { late: true, lateN: lateAt + 1, lateAt: nowISO() } : { soon: true });
         const tpl = S.emailTpls.find(t => t.key === (kind === 'late' ? 'overdue' : 'reminder'));
-        const x = { 'payment.amount': money(part.amount), 'payment.due': fmtD(part.due), 'payment.label': part.label };
+        const x = { 'payment.amount': money(part.amount) + feeSay(part), 'payment.due': fmtD(part.due), 'payment.label': part.label }; Object.assign(x, fileFields({ kind: 'invoice', id: inv.id }, fill('{{portal.link}}', p)));
         if (tpl) { let sj = fill(tpl.subject, p, x), bd = fill(tpl.body, p, x); if (kind === 'soon' && dd === 0) { sj = sj.replace(/^Reminder: (.*) due .*$/, '$1 is due today'); bd = bd.replace('A quick reminder that your', 'Your').replace(' is due on ' + fmtD(part.due), ' is due today, ' + fmtD(part.due)); }   // the first notice on the day itself is not a reminder
-          sendEmail(p, { subject: sj, body: bd }, { auto: true, ask: true, why: kind === 'late' ? `${part.label} was due ${fmtD(part.due)}` : `${part.label} is due ${fmtD(part.due)}` }); changed = true; }
+          if (kind === 'late' && lateAt > 0) sj = 'Following up: ' + sj;
+          sendEmail(p, { subject: sj, body: bd }, { auto: true, ask: true, why: kind === 'late' ? `${lateAt > 0 ? `Reminder ${lateAt + 1}. ` : ''}${part.label} was due ${fmtD(part.due)}` : `${part.label} is due ${fmtD(part.due)}` }); changed = true; }
       }
     }
   }
@@ -1254,30 +1556,35 @@ function pickHost(type, dateStr, mins, skipId) {
 }
 const slotLeft = (type, dateStr, mins) => typeCap(type) - S.appts.filter(a => a.status !== 'cancelled' && a.typeId === type.id && a.start === `${dateStr}T${hmStr(mins)}`).length;
 const apptChangeLink = a => (typeof PORTAL_BASE === 'string' && typeof STUDIO_SLUG === 'string' && a.token ? PORTAL_BASE + '/book/' + STUDIO_SLUG + '/change/' + a.token : '');
+// A small calendar file for one booking. Apple, Google and Outlook all open it, and each shows it in the person's own time.
+const apptCalLink = a => (apptChangeLink(a) ? `${PORTAL_BASE}/book/${STUDIO_SLUG}/calendar/${a.token}` : '');
 function apptEmail(p, a, key) {
   const tpl = S.emailTpls.find(t => t.key === key) || (key === 'apptRemind' ? { subject: 'Reminder: {{appt.name}}', body: 'Hi {{client.firstName}},\n\nA quick reminder that your {{appt.name}} is {{appt.when}}.\nWhere: {{appt.where}}\n\n{{studio.owner}}' } : null); if (!tpl) return;
-  const d = a.start.slice(0, 10), link = apptChangeLink(a), x = { 'appt.name': a.title, 'appt.when': `${fmtLong(d)} at ${hm12(hm(a.start.slice(11)))}`, 'appt.where': a.location || 'Details to follow', 'appt.change': link || 'Reply to this email' };
-  sendEmail(p, { subject: fill(tpl.subject, p, x), body: fill(tpl.body, p, x) + (link && !/appt\.change/.test(tpl.body) ? `\n\nChange or cancel this booking: ${link}` : '') }, { auto: true, why: key === 'apptRemind' ? 'Their booking is coming up' : 'They booked or moved a time' });
+  const link = apptChangeLink(a), cal = key === 'appt' && link ? apptCalLink(a) : '', x = { 'appt.name': a.title, 'appt.when': apptSay(a), 'appt.where': a.location || 'Details to follow', 'appt.change': link || 'Reply to this email' };
+  sendEmail(p, { subject: fill(tpl.subject, p, x), body: fill(tpl.body, p, x) + (cal ? `\n\nAdd it to your calendar: ${cal}` : '') + (link && !/appt\.change/.test(tpl.body) ? `\n\nChange or cancel this booking: ${link}` : '') }, { auto: true, why: key === 'apptRemind' ? 'Their booking is coming up' : 'They booked or moved a time' });
 }
 const remindLimit = hrs => { const d = new Date(Date.now() + hrs * 36e5); return `${ymd(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 function bookAppt(type, dateStr, mins, who, opt = {}) {
   let p = who.projectId ? proj(who.projectId) : null;
   // Someone you already know is never made into a new lead: the booking goes on the lead they have. For an event that is not a
   // sales call, or one that adds no leads, that is any lead of theirs, the newest first; otherwise the one that is still open.
-  if (!p && who.email) { const c = contactByEmail(who.email); if (c) { const theirs = S.projects.filter(x => x.contactId === c.id); p = theirs.find(x => x.status === 'active') || (type.plain || type.noLead ? theirs.slice().sort((x, y) => String(y.created || '').localeCompare(String(x.created || '')))[0] : null) || null; } }
+  if (!p && who.email) p = leadForBooking(who.email, !!(type.plain || type.noLead));
+  if (p && !type.plain && leadOpen(p)) wakeLead(p, 'they booked a call');
   if (!p && who.name && !type.noLead) {
     const pt = type.projType || '';   // a session type (engagement, boudoir, mini session) starts its own kind of project, dated the day of the session
     p = createLead(Object.assign({ name: who.name, email: who.email, phone: who.phone || '', source: 'Booking page', notes: who.notes || '' }, pt ? { type: pt, projectName: `${who.name} ${pt}`, eventDate: dateStr, estValue: Number(type.price) || 0 } : {}), { via: 'Booking page' });
     if (who.tracking && Object.keys(who.tracking).length) p.tracking = who.tracking;
   }
+  if (p && who.web) webKeep(p, who.web);
   const answers = (type.questions || []).map((q, i) => ({ q, a: String((who.answers || [])[i] || '').slice(0, 1000) })).filter(x => x.a);
   const a = { id: uid('a'), typeId: type.id, title: type.name, projectId: p ? p.id : '', name: who.name || (p ? contactOf(p).name : ''), email: who.email || '', start: `${dateStr}T${hmStr(mins)}`, end: `${dateStr}T${hmStr(mins + (Number(type.duration) || 30))}`, status: 'confirmed', notes: who.notes || '', location: type.location || '', answers, token: typeof mkToken === 'function' ? mkToken() : '', created: nowISO() };
+  if (zoneOk(who.tz)) a.tz = who.tz;   // where the person was when they booked: their emails say their own time
   if (type.plain) a.plain = true;
   // The host: the one asked for if still free, else whoever is free with the fewest bookings. The meeting link: a Zoom
   // meeting made for this booking, else the host's own meeting link, else what the event type says.
   const hid = type.kind && type.kind !== 'one' ? HOST_ME : (who.hostId && hostsOf(type).includes(who.hostId) ? who.hostId : pickHost(type, dateStr, mins) || hostsOf(type)[0]), hh = hostById(hid);
   if (hid !== HOST_ME || hostsOf(type).length > 1) { a.hostId = hid; a.host = hostName(hid); }
-  if (opt.zoom && /^https:\/\//i.test(opt.zoom.url || '')) { a.location = opt.zoom.url; if (opt.zoom.meet) a.meet = true; else { a.zoomId = String(opt.zoom.id || ''); a.zoomAt = a.start; } }
+  if (opt.zoom && /^https:\/\//i.test(opt.zoom.url || '')) { a.location = opt.zoom.url; if (opt.zoom.meet) a.meet = true; else { a.zoomId = String(opt.zoom.id || ''); a.zoomAt = a.start; if (opt.zoom.by) a.zoomBy = opt.zoom.by; } }
   else if (!onlineType(type)) { /* in person: the place on the event type stands */ }
   else if (hh && /^https:\/\//i.test(hh.link || '')) a.location = hh.link;
   else if (hid === HOST_ME && /^https:\/\//i.test((S.settings.availability || {}).link || '')) a.location = S.settings.availability.link;
@@ -1329,13 +1636,16 @@ function externalBooking(d) {
   const start = isoLocal(d.start), src = d.source || 'Calendly'; if (!start) return { error: 'A start time is required.' };
   const had = d.key && S.appts.find(x => x.extKey === d.key); if (had) return { id: had.id, projectId: had.projectId, existing: true };   // the same booking sent twice is one booking
   const end = isoLocal(d.end) || isoLocal(new Date(new Date(d.start).getTime() + 30 * 6e4).toISOString()), email = String(d.email || '').trim(), name = String(d.name || '').trim() || email;
-  let p = null; if (email) { const c = contactByEmail(email); if (c) p = S.projects.find(x => x.contactId === c.id && x.status === 'active'); }
-  if (!p && name) { if (!S.settings.sources.includes(src)) S.settings.sources.push(src); p = createLead({ name, email, source: src }, { via: src }); if (d.tracking && Object.keys(d.tracking).length) p.tracking = d.tracking; }
+  // Which event type this is, by its name. A call for clients (coaching, say) never makes a lead, moves a stage or counts as a sales call.
+  const type = (S.settings.sessionTypes || []).find(t => typeNamed(t, d.title)) || null, plain = !!(type && type.plain);
+  let p = email ? leadForBooking(email, plain) : null; if (p && !plain && leadOpen(p)) wakeLead(p, 'they booked a call');
+  if (!p && name && !(type && type.noLead)) { if (!S.settings.sources.includes(src)) S.settings.sources.push(src); p = createLead({ name, email, source: src }, { via: src }); if (d.tracking && Object.keys(d.tracking).length) p.tracking = d.tracking; }
   const a = { id: uid('a'), typeId: '', title: d.title || 'Call', projectId: p ? p.id : '', name, email, start, end, status: 'confirmed', notes: '', location: d.location || '', answers: (d.answers || []).slice(0, 8), token: '', created: nowISO(), ext: src, extKey: d.key || '', links: { cancel: d.cancelUrl || '', move: d.rescheduleUrl || '' }, reminded: true };   // the other tool sends its own confirmation and reminders
+  if (plain) a.plain = true; if (d.host) a.hostEmail = String(d.host).trim().toLowerCase().slice(0, 200); if (d.hostName) a.host = String(d.hostName).slice(0, 80);
   S.appts.push(a);
   if (p) {
     log(p, 'appt', `${a.title} booked through ${src} for ${fmtD(start.slice(0, 10))} at ${hm12(hm(start.slice(11)))}`); emit('appointment.booked', p, { session: a.title, start, end, location: a.location, via: src });
-    if (p.stage === 'noshow' || ['noshow', 'cancelled', 'resched', 'followup'].includes(stage(p.stage).role)) setStage(p, 'consult', { auto: true, why: MOVE_WHY.consult }); else if (stage(p.stage).kind === 'lead') advance(p, 'consult');   // booking again puts them back on "call booked"
+    if (plain) { /* not a sales call: the lead stays where it is */ } else if (p.stage === 'noshow' || ['noshow', 'cancelled', 'resched', 'followup'].includes(stage(p.stage).role)) setStage(p, 'consult', { auto: true, why: MOVE_WHY.consult }); else if (stage(p.stage).kind === 'lead') advance(p, 'consult');   // booking again puts them back on "call booked"
     trigger('appointment_booked', p, apptCtx(a));
   }
   return { id: a.id, projectId: a.projectId };
@@ -1345,25 +1655,54 @@ function externalCancel(d) {
   if (d.rescheduled) { a.status = 'cancelled'; const p = a.projectId && proj(a.projectId); if (p) log(p, 'appt', `${a.title} is being moved to a new time (${a.ext})`); } else cancelAppt(a, { by: 'client' });
   return { ok: true };
 }
-/* A recording link for a call. Matched to the call by its id, or by who it was with and when it started. */
+/* ---------- which call a recording belongs to ----------
+   A time alone proves nothing: a group call can start in the same minute as a sales call. In this order: names on the "never" list are left alone;
+   the exact meeting made for the booking; the email of the person; the host's own account, the person's name in the meeting's name and a close start.
+   Anything else is not a guess worth making, and waits in the call library. */
+const recNever = title => { const k = nameKey(title); return !!k && ((S.settings || {}).recNever || []).some(n => { const x = nameKey(n); return !!x && k.includes(x); }); };
+const zoomNo = v => (/zoom\.(?:us|com)\/(?:j|w|s|my\/j)\/(\d{9,12})/i.exec(String(v || '')) || [])[1] || '';
+const apptMeet = a => String(a.zoomId || zoomNo(a.location) || '').replace(/\D/g, '');
+// The person's first and last name both in the meeting's name, as whole words.
+const nameInTitle = (title, name) => { const t = ' ' + nameKey(title) + ' ', w = nameKey(name).split(' ').filter(x => x.length > 1); return !!w.length && (w.length > 1 ? [w[0], w[w.length - 1]] : w[0].length > 2 ? w : ['\n']).every(x => t.includes(' ' + x + ' ')); };
+function recMeeting(d, live, gap, at) {
+  const id = String(d.meeting || '').replace(/\D/g, ''); if (id.length < 9) return null; const l = live.filter(a => apptMeet(a) === id && (!at || gap(a) <= 180));
+  return l.length === 1 && live.filter(a => apptMeet(a) === id).length === 1 ? l[0] : null;   // a room used for more than one call says nothing by itself
+}
+const hostMail = id => String((id === HOST_ME || !id ? (S.settings.studio || {}).email : (hostById(id) || {}).email) || '').toLowerCase();
+// Did this Zoom account host that call? Only a clear "no" rules it out: an account or a Calendly host Elevate cannot place says nothing either way.
+function recHostOk(d, a) {
+  if (!d.host || (a.hostEmail && a.hostEmail === String(d.hostEmail || '').toLowerCase())) return true;
+  const by = a.zoomBy || a.hostId || (a.hostEmail ? (hostList().find(h => hostMail(h.id) === a.hostEmail) || {}).id || '' : a.ext ? '' : HOST_ME); return !by || by === d.host || (!hostById(d.host) && !a.zoomBy);
+}
+function recNamed(d, live, gap) {
+  const said = [d.title].concat(d.names || []).join(' \u00b7 '), who = a => a.name || ((a.projectId && proj(a.projectId) && contactOf(proj(a.projectId))) || {}).name || '';
+  const l = live.filter(a => gap(a) <= 30 && nameInTitle(said, who(a)) && recHostOk(d, a)); return l.length === 1 ? l[0] : null;
+}
+/* A recording link for a call. */
 function addRecording(d) {
   const url = /^https:\/\/[^\s"'<>]+$/i.test(String(d.url || '').trim()) ? String(d.url).trim() : ''; if (!url) return { error: 'A recording link that starts with https:// is required.' };
   const at = isoLocal(d.start), email = String(d.email || '').toLowerCase(), live = S.appts.filter(a => a.status !== 'cancelled'), gap = a => (at ? Math.abs(new Date(a.start) - new Date(at)) / 6e4 : 1e9);
   let a = d.apptId ? S.appts.find(x => x.id === d.apptId) : null;
+  if (!a && recNever(d.title)) return { error: `Recordings called "${String(d.title).slice(0, 80)}" are never put on a lead.`, never: true };
+  if (!a) a = recMeeting(d, live, gap, at);
   if (!a && email) a = live.filter(x => (x.email || '').toLowerCase() === email && (!at || gap(x) <= 180)).sort((x, y) => (at ? gap(x) - gap(y) : y.start.localeCompare(x.start)))[0];
-  if (!a && at) a = live.filter(x => gap(x) <= 20).sort((x, y) => gap(x) - gap(y))[0];
-  if (!a) return { error: 'No call matches that recording. Send the email of the person on the call, or the time it started.' };
-  a.recording = { url, title: String(d.title || 'Recording').slice(0, 120), at: nowISO() }; if (/^https:\/\/[^\s"'<>]+$/i.test(String(d.transcript || ''))) a.recording.transcript = String(d.transcript); const p = a.projectId && proj(a.projectId); if (p) log(p, 'appt', `Recording added for ${a.title}`);
+  if (!a && at) a = recNamed(d, live, gap);
+  if (!a) return { error: 'No call matches that recording for certain. Send the email of the person on the call.' };
+  const p = a.projectId && proj(a.projectId), key = String(d.key || '').slice(0, 120), script = /^https:\/\/[^\s"'<>]+$/i.test(String(d.transcript || '')) ? String(d.transcript) : '', had = a.recording, same = had && (had.url === url || (key && had.key === key));
+  // A recording that is already on a call is never replaced. The same one told twice changes nothing, except a transcript that was not ready the first time.
+  if (same) { if (script && !had.transcript) had.transcript = script; }
+  else if (!had) { a.recording = { url, title: String(d.title || 'Recording').slice(0, 120), at: nowISO() }; if (key) a.recording.key = key; if (script) a.recording.transcript = script; if (p) log(p, 'appt', `Recording added for ${a.title}`); }
   return { ok: true, apptId: a.id, projectId: a.projectId || '', url, title: a.title, at: a.start ? new Date(a.start).toISOString() : '' };
 }
-/* Who a call was with. An email on the call that belongs to one of our contacts decides it. Without one, the only call booked
-   within half an hour of that time. Two that fit is not a guess worth making: the call waits in the library to be placed by hand. */
+/* Who a call in the library was with: an email on it that belongs to one of our contacts, or the person's name on it at the right time (recNamed).
+   Only a recording made with Elevate's own record button may go by the time alone, and only when one call fits. The rest waits to be placed by hand. */
 function callMatch(d) {
+  if (recNever(d.title)) return { projectId: '', apptId: '' };
   const at = isoLocal(d.at), gap = a => Math.abs(new Date(a.start) - new Date(at)) / 6e4, live = S.appts.filter(a => a.status !== 'cancelled' && at && gap(a) <= 30);
   const ids = new Set((d.emails || []).map(contactByEmail).filter(Boolean).map(c => c.id)), theirs = S.projects.filter(p => ids.has(p.contactId)).sort((x, y) => (y.status === 'active') - (x.status === 'active') || String(y.created).localeCompare(String(x.created)));
   let a = live.filter(x => (x.email && (d.emails || []).includes(String(x.email).toLowerCase())) || (theirs.length && theirs.some(p => p.id === x.projectId))).sort((x, y) => gap(x) - gap(y))[0];
   if (theirs.length) { const p = a && a.projectId && proj(a.projectId) ? proj(a.projectId) : theirs[0]; return { projectId: p.id, apptId: a ? a.id : '' }; }
-  if (!a && live.length === 1) a = live[0]; return { projectId: a && a.projectId && proj(a.projectId) ? a.projectId : '', apptId: a ? a.id : '' };
+  if (!a) a = recNamed({ title: d.title, names: d.names }, live, gap); if (!a && d.loose && live.length === 1) a = live[0]; return { projectId: a && a.projectId && proj(a.projectId) ? a.projectId : '', apptId: a ? a.id : '' };
 }
 // A call in the library was put on someone, or taken away again. The appointment remembers which call it was.
 function callAdded(d) {

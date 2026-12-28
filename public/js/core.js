@@ -10,13 +10,14 @@ const FMT_RX = /\{((?:[fsc]:[\w ,#-]{1,40};?){1,3})\}|\{\/\}/g, FMT_FONTS = ['Ar
 function fmtMarks(s) { let open = 0; const out = s.replace(FMT_RX, (m, x) => { if (!x) { if (!open) return ''; open--; return '</span></font>'; } const o = {}; x.split(';').forEach(y => { const i = y.indexOf(':'); if (i > 0) o[y.slice(0, i)] = y.slice(i + 1).trim(); }); const f = FMT_FONTS.includes(o.f) ? o.f : '', z = Math.round(Number(o.s) || 0), c = /^#[0-9a-f]{6}$/i.test(o.c || '') ? o.c : ''; open++; return `<font${f ? ` face="${f}"` : ''}${c ? ` color="${c}"` : ''}><span${z >= 8 && z <= 72 ? ` data-fs="${z}" style="font-size:${z}px"` : ''}>`; }); return out + '</span></font>'.repeat(open); }
 const fmtStrip = t => String(t ?? '').replace(FMT_RX, '').replace(/^(#\+ |## ?|# |~ |- )?\{al:\w+\}/gm, '$1');
 // The studio's own color; the words on it are black or white, whichever reads. mailBtnColor (below) knows the brand in the app; a sent email carries its color.
-function mailBtn(t, col, u) { const c = col || (typeof mailBtnColor === 'function' ? mailBtnColor() : '#1a1a1a'), n = parseInt(c.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; return `<a href="${u}" data-btn="${col || ''}" style="display:inline-block;padding:13px 24px;margin:6px 0;background:${c};color:${lum > 0.6 ? '#111111' : '#ffffff'};border-radius:8px;text-decoration:none;font-weight:600">${t}</a>`; }
+const BTN_SIZE = { s: '8px 14px;font-size:13px', m: '10px 18px;font-size:14px', l: '13px 24px' };   // no size on an older button: Large, as it always was
+function mailBtn(t, col, u, z) { const c = col || (typeof mailBtnColor === 'function' ? mailBtnColor() : '#1a1a1a'), n = parseInt(c.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; return `<a href="${u}" data-btn="${col || ''}"${BTN_SIZE[z] ? ` data-sz="${z}"` : ''} style="display:inline-block;padding:${BTN_SIZE[z] || BTN_SIZE.l};margin:6px 0;background:${c};color:${lum > 0.6 ? '#111111' : '#ffffff'};border-radius:8px;text-decoration:none;font-weight:600">${t}</a>`; }
 function emailInline(s) {   // s is already HTML-escaped
   s = fmtMarks(s);
   const keep = [], hold = h => { keep.push(h); return '\u0001' + (keep.length - 1) + '\u0002'; }, url = '(?:(?!&quot;|&#39;|&lt;|&gt;)[^\\s<)\\u0001])+';
   s = s.replace(new RegExp('!\\[([^\\]\\n]*)\\]\\((https:\\/\\/' + url + ')\\)', 'g'), (m, alt, u) => { const w = /^(.*)\|(\d{2,4})$/.exec(alt); return hold(`<img src="${u}" alt="${w ? w[1] : alt}"${w ? ` width="${w[2]}"` : ''} style="${w ? `width:${w[2]}px;` : ''}max-width:100%;height:auto;border:0">`); });
-  // A button: [button:Words](address), or [button:Words|#aa3322](address). In a template the address can still be a field such as {{portal.link}}.
-  s = s.replace(new RegExp('\\[button:([^\\]|\\n]+)(?:\\|(#[0-9a-fA-F]{6}))?\\]\\(((?:https?:\\/\\/|mailto:|\\{\\{)' + url + ')\\)', 'g'), (m, t, col, u) => hold(mailBtn(t.trim(), col, u)));
+  // A button: [button:Words](address), with a color and a size when it has them: [button:Words|#aa3322|m](address). In a template the address can still be a field such as {{portal.link}}.
+  s = s.replace(new RegExp('\\[button:([^\\]|\\n]+)(?:\\|(#[0-9a-fA-F]{6}))?(?:\\|([sml]))?\\]\\(((?:https?:\\/\\/|mailto:|\\{\\{)' + url + ')\\)', 'g'), (m, t, col, z, u) => hold(mailBtn(t.trim(), col, u, z)));
   s = s.replace(new RegExp('\\[([^\\]\\n]+)\\]\\(((?:https?:\\/\\/|mailto:)' + url + ')\\)', 'g'), (m, t, u) => hold(`<a href="${u}">${t}</a>`));
   s = s.replace(new RegExp('https?:\\/\\/' + url, 'g'), u => { const end = /[.,;:!?]+$/.exec(u), clean = end ? u.slice(0, -end[0].length) : u; return hold(`<a href="${clean}">${clean}</a>`) + (end ? end[0] : ''); });
   s = s.replace(/\*\*([^*\s](?:[^\n]*?[^*\s])?)\*\*/g, '<b>$1</b>').replace(/__([^_\s](?:[^\n]*?[^_\s])?)__/g, '<u>$1</u>').replace(/\*([^*\s](?:[^\n]*?[^*\s])?)\*/g, '<i>$1</i>');
@@ -37,15 +38,22 @@ function emailHtml(text) {
 }
 // The same email with the markup taken out, for mail apps that show plain text.
 function emailPlain(text) {
-  return fmtStrip(text).replace(/\{(side|mid)\}\n?/g, '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => `${t.trim()}: ${u.replace(/^mailto:/, '')}`).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?\]\([^)\n]*\)/g, '$1').replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
+  return fmtStrip(text).replace(/\{(side|mid)\}\n?/g, '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?(?:\|[sml])?\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => `${t.trim()}: ${u.replace(/^mailto:/, '')}`).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?(?:\|[sml])?\]\([^)\n]*\)/g, '$1').replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
     .replace(/\*\*([^*\s](?:[^\n]*?[^*\s])?)\*\*/g, '$1').replace(/__([^_\s](?:[^\n]*?[^_\s])?)__/g, '$1').replace(/\*([^*\s](?:[^\n]*?[^*\s])?)\*/g, '$1');
 }
 /* email-markup:end */
 const mailBtnColor = () => { try { const b = brandNow(), v = hexOf(b.accent) || hexOf((b.colors || {}).accent) || hexOf(((S.settings.custom || {}).brand || {}).accent); return v || '#1a1a1a'; } catch (e) { return '#1a1a1a'; } };
 // Before an email leaves, its buttons take the studio's color of today. A button whose address never filled in (no private page yet) becomes plain words.
-const mailBtns = t => String(t == null ? '' : t).replace(/\[button:([^\]|\n]+)(\|#[0-9a-fA-F]{6})?\]\(([^)\n]*)\)/g, (m, w, col, u) => (/^(https?:\/\/|mailto:)\S+$/.test(u.trim()) ? `[button:${w}${col || '|' + mailBtnColor()}](${u.trim()})` : w));
+const BTN_RX = /\[button:([^\]|\n]+)(\|#[0-9a-fA-F]{6})?(\|[sml])?\]\(([^)\n]*)\)/g, btnLive = u => /^(https?:\/\/|mailto:)\S+$/.test(String(u).trim());
+const mailBtns = t => String(t == null ? '' : t).replace(BTN_RX, (m, w, col, z, u) => (btnLive(u) ? `[button:${w}${col || '|' + mailBtnColor()}${z || ''}](${u.trim()})` : w));
+// The words on buttons that lead nowhere, so the studio hears about it before the email goes.
+const deadBtns = t => [...String(t || '').matchAll(BTN_RX)].filter(m => !btnLive(m[4])).map(m => m[1].trim());
+/* The button for the document that goes with an email. In a template {{file.words}} and {{file.link}} change to match whatever is being sent. */
+const FILE_WORDS = { proposal: 'View your proposal', contract: 'Sign your contract', invoice: 'Pay your invoice', form: 'Fill out your questionnaire' };
+const fileFields = (f, link) => (f && FILE_WORDS[f.kind] ? { 'file.words': FILE_WORDS[f.kind], 'file.link': link + (f.id ? `#${f.kind}-${f.id}` : '') } : {});
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = (p = 'x') => p + Math.random().toString(36).slice(2, 9);
+const endDot = s => { s = String(s == null ? '' : s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };   // ends a sentence with a name such as "Smith Co." without a second period
 const clone = o => JSON.parse(JSON.stringify(o));
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const pad = n => String(n).padStart(2, '0');
@@ -265,8 +273,18 @@ const signersOf = c => (c.signers && c.signers.length ? c.signers : null);
 // An offer can have a price now and an amount every month after that ("monthly"). pkgMoney says both in one line.
 const pkgMonthly = k => Math.max(0, Number(k && k.monthly) || 0), pkgMoney = k => money(k.price) + (pkgMonthly(k) ? ', then ' + money(pkgMonthly(k)) + ' a month' : '');
 const pkg = id => S.packages.find(x => x.id === id) || (/^cx/.test(id || '') ? S.proposals.flatMap(q => q.custom || []).find(x => x.id === id) : undefined);   // cx…: a price made for one proposal (from form answers), kept on that proposal
-const pkgLines = k => { const d = String((k && k.desc) || '').trim(); return (/\n/.test(d) ? d.split('\n') : k && k.own ? [d] : d.split(/,\s+/)).map(x => x.replace(/^[-•]\s*/, '').trim()).filter(Boolean); };
-const pkgFlat = k => pkgLines(k).join(', ');
+/* What a package includes: one thing per line. A line can be a small heading ("# Deliverables"), and hold bold, italic or underlined words with the same
+   marks as emails and contracts. Every other line is a bullet. */
+const pkgLines = k => { const d = String((k && k.desc) || '').trim(); return (/\n/.test(d) ? d.split('\n') : k && k.own ? [d] : d.split(/,\s+/)).map(x => x.replace(/^(?:[-•]|#\+|##)\s*/, m => (m[0] === '#' ? '# ' : '')).trim()).filter(x => x && x !== '#'); };
+const incPlain = l => fmtStrip(l).replace(/^#\s*/, '').replace(/\*\*|__/g, '').trim();
+const pkgFlat = k => pkgLines(k).filter(l => l[0] !== '#').map(incPlain).join(', ');
+const incText = l => (l || []).map(x => (x[0] === '#' ? x : '- ' + x)).join('\n');   // for the editor
+const incLines = v => pkgLines({ desc: String(v || '') + '\n' }).slice(0, 60);
+const incMarks = l => emailInline(esc(l));
+const incList = x => { const l = x.inc || []; if (!l.length) return ''; let out = '', ul = []; const put = () => { if (ul.length) out += `<ul>${ul.join('')}</ul>`; ul = []; }; l.forEach(y => { if (y[0] === '#') { put(); out += `<b class="inc-h">${incMarks(y.slice(1).trim())}</b>`; } else ul.push(`<li>${incMarks(y)}</li>`); }); put(); return `<div class="inc">${out}</div>`; };
+// The same words inside a contract or an email: headings become bold lines, so they never look like a section of the contract.
+const pkgWords = k => { const d = String((k && k.desc) || ''), l = pkgLines(k); return /(^|\n)# /.test(d) ? l.map(x => (x[0] === '#' ? (/\*\*/.test(x) ? x.slice(1).trim() : `**${x.slice(1).trim()}**`) : '- ' + x)).join('\n') : d; };
+const fullNames = c => (c.partnerName ? `${c.name} and ${c.partnerName}` : c.name);   // for a contract: everyone's whole name
 const coupleName = c => c.partnerName ? `${first(c.name)} & ${first(c.partnerName)}` : c.name;
 /* What a lead or project is called on every screen. A name the owner typed (or that came over from another CRM) is shown as it is.
    A name Elevate made from the contact is drawn the way the business chose (S.settings.naming), so changing that choice, or fixing a
@@ -349,9 +367,33 @@ async function saveFile(filename, data) {
     showCopyModal(filename, data);
   }
 }
+/* ---------- one moment, two clocks ----------
+   Bookings are kept as the studio's own wall-clock time ("2026-12-29T10:00"). Someone booking from another time zone has to see theirs.
+   These work from the zone's name alone, so they give the same answer on the server, in the CRM and on a client's phone. */
+const zoneOk = tz => { try { return !!tz && /^[A-Za-z0-9_+\-\/]{2,60}$/.test(tz) && !!new Intl.DateTimeFormat('en-US', { timeZone: tz }); } catch (e) { return false; } };
+const studioTz = () => { const z = ((S.settings || {}).studio || {}).tz || ''; return zoneOk(z) ? z : ''; };
+function zMs(local, tz) {   // the exact moment a wall-clock time stands for in that zone
+  const [y, m, d, h, mi] = String(local).match(/\d+/g).map(Number), guess = Date.UTC(y, m - 1, d, h || 0, mi || 0), f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+  const off = ms => { const p = {}; f.formatToParts(ms).forEach(x => { p[x.type] = Number(x.value); }); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - ms; }; return guess - off(guess - off(guess));
+}
+const zUtc = (local, tz) => { const s = zMs(local, tz), p = n => String(n).padStart(2, '0'), r = Math.floor(s / 864e5), z = r + 719468, era = Math.floor(z / 146097), doe = z - era * 146097, yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365), doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100)), mp = Math.floor((5 * doy + 2) / 153), day = doy - Math.floor((153 * mp + 2) / 5) + 1, mo = mp < 10 ? mp + 3 : mp - 9, yr = yoe + era * 400 + (mo <= 2 ? 1 : 0), t = Math.floor((s - r * 864e5) / 6e4); return `${yr}${p(mo)}${p(day)}T${p(Math.floor(t / 60))}${p(t % 60)}00Z`; };
+function zSay(local, from, to) {   // that moment as someone in the zone `to` would say it
+  const ms = zMs(local, from), f = o => new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: to }, o)); let zone = '';
+  for (const k of ['longGeneric', 'short']) { try { zone = (f({ timeZoneName: k }).formatToParts(ms).find(x => x.type === 'timeZoneName') || {}).value || ''; if (zone) break; } catch (e) { /* an older browser: the short name */ } }
+  return { day: f({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(ms), dow: f({ weekday: 'short' }).format(ms), time: f({ hour: 'numeric', minute: '2-digit' }).format(ms).replace(/\u202f/g, ' '), zone: zone.replace(/( Standard| Daylight)? Time$/, ' time') };
+}
+/* When a booking is, in words. Held online or by phone, the client's own time comes first. In person, it is the time at the place. */
+function whenSay(local, tz, place) {
+  const mine = studioTz(), away = v => !v || /video|zoom|meet|online|virtual|web|call|teams|skype|facetime|phone|https?:/i.test(v), here = { day: fmtLong(local.slice(0, 10)), time: hm12(hm(local.slice(11))), zone: '' };
+  if (!mine) return { main: `${here.day} at ${here.time}`, alt: '', day: here.day, clock: here.time };
+  const a = zSay(local, mine, mine), b = zoneOk(tz) && tz !== mine ? zSay(local, mine, tz) : null, two = b && (b.time !== a.time || b.day !== a.day), w = z => `${z.time} ${z.zone}`.trim();
+  if (!two) return { main: `${a.day} at ${w(a)}`, alt: '', day: a.day, clock: w(a) };
+  const [x, y] = away(place) ? [b, a] : [a, b]; return { main: `${x.day} at ${w(x)}`, alt: `${x.day === y.day ? '' : y.dow + ' '}${w(y)}`, day: x.day, clock: w(x) };
+}
+const apptSay = a => { const w = whenSay(a.start, a.tz, a.location); return w.main + (w.alt ? ` (${w.alt})` : ''); };
 function gcalLink(title, startLocal, endLocal, desc, loc) {
-  const allDay = startLocal.length <= 10;
-  const f = s => s.replace(/[-:]/g, '').slice(0, 13) + '00';
+  const allDay = startLocal.length <= 10, tz = studioTz();
+  const f = s => (tz ? zUtc(s, tz) : s.replace(/[-:]/g, '').slice(0, 13) + '00');   // with the zone, so it lands at the right hour in anyone's calendar
   const dates = allDay ? startLocal.replace(/-/g, '') + '/' + addDays(startLocal, 1).replace(/-/g, '') : f(startLocal) + '/' + f(endLocal);
   const q = new URLSearchParams({ action: 'TEMPLATE', text: title, dates, details: desc || '', location: loc || '' });
   return 'https://calendar.google.com/calendar/render?' + q.toString();

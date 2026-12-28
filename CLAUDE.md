@@ -1259,8 +1259,115 @@ user to look for one first. `/api/secrets` reads a pasted calendar once and refu
   and `siteBoxOf(which)` on the server, never `S.settings.siteDraft` directly.
 - Addresses: `/s/<studio>` and `/s/<studio>--<slug>` (`siteBySlug` in `src/site.js`). `siteData().at` is the address name for links and embeds;
   `slug` stays the studio's own, which the booking page needs.
-- `site_domains.site` says which website a domain shows ('' is the first). One domain for each website. Gallery links prefer the first website's domain.
+- `site_domains.site` says which website a domain shows ('' is the first). One domain for each website. Where gallery links live: see 3.7.0.
 - Everything about free code, the draft and Publish holds for each website by itself. A copy or a new website is never published.
 - Assistants: `site_list`, `site_create`, and `site` on every other site tool. Without `site` they work on the main one, as before.
 - Website pages are sent with `Referrer-Policy: strict-origin-when-cross-origin`, because YouTube will not play a video when it cannot see the site it is
   on (error 153). Everything else keeps `no-referrer`: portal, gallery and document links are private. Every video `<iframe>` carries its own `referrerpolicy`.
+
+## The builder, accounts, signing together (3.7.0)
+
+**The builder** (`public/js/canvas.js`), shared by the website, galleries and documents:
+
+- Left (`cvLeft`): Pages (each page, its settings `cvPageSet`, and the open page's sections) and Site. Right (`#cv-right`): settings for what is picked.
+  Bottom (`sbFoot`): add, undo, and Computer / Both / Phone. Top (`sbBar`, `gdBar`, `ddBar`): which one it is, Preview, Publish.
+- Two frames can be on screen (`cvFrames()`, `data-dev` desk or phone). The one being worked on has the id `site-frame` and `SB.dev` says which it is;
+  `cvTurn` moves that to the other one when it is pressed. Everything else only talks to `cvFrame()`. Each frame keeps its own `_secs`, `_k`, `_x`, `_y`, `_s`.
+- Phone sizes are the `PHONES` list. Add new phones there. The size, the view, the divider and the folded menu are remembered on the device only.
+- The main menu folds (`railDraw` in `public/js/ui.js`): folded by default in the builders (`BUILDERS`), open everywhere else.
+
+**Several accounts of one app through Composio.** The first account is the Composio user `elevate-<studio>`. Each extra one is its own Composio user,
+`elevate-<studio>-<slot>`, listed in `settings.appAccts`; a host's own is `-<host id>`. Composio would otherwise use whichever account was added last.
+A workflow step keeps `slot`; an event type keeps `zoomAcct`; a booking keeps `zoomBy`, so its meeting is moved and removed in the account it was made in.
+`composio_zoom` holds one recording trigger for each Zoom account.
+
+**Several Stripe accounts.** `stripe_key` is the first. Others are the secrets `stx_<id>`, `stxn_<id>` (name) and `stxw_<id>`. Which one a client pays into is
+`project.stripeAcct`, read on the server by `payable` and `tipable`. Never take it from the page that asks for a payment. A saved card stays with the
+account it was saved in (`autopay.acct`) and is never charged in another one. The gallery store uses the first account.
+
+**Gallery addresses.** A gallery opens at `/g/...` on every address of this CRM. `galhome:<studio>` in `meta` is what links are written with: `crm` or a
+connected website domain (`home` in `src/gallery.js`).
+
+**Signing.**
+- Everyone who signs a contract does it on one page; someone on a link of their own (`otherId`, `py.only`) sees only that document and has nothing to pay.
+- A blank is for the studio, a client or the other person (`who`), or fills itself from a client field (`auto: 'f:<field>'`). `contractMissing` and
+  `proposalMissing` also look in attached documents. `docFields` fills invoice fields in emails sent by hand.
+- `spreadDue`: when any payment would already be late, all of them are spread evenly to the last date.
+- Proposals can be `closed` (another was accepted). `pr.keep` leaves one open, `reopenProposal` opens it again.
+- What an invoice line includes is `inc` (lines of text), drawn by `incList`.
+
+**A form with a calendar** shows the calendar in place of the form, or in a window over it where the space is too small (`over` in `public/js/embed.js`).
+With `booking.show` the answers are saved before the calendar opens and the visitor is not told anything was sent.
+## Fewer tabs, refunds, drafts, time zones (3.8.0)
+
+**Tabs.** `SUB_GROUPS` in `public/js/ui.js` puts several pages behind one tab (`subTabs`) with a row of views under it (`subViews`). The pages keep their
+routes, their entries in `NAV` and their names and hiding in Customize. The owner agreed to fewer tabs on the condition that every feature stays easy to
+reach: never drop a page from a group without giving it another place. `P_GROUPS` in `views-a.js` does the same on a client's page (`projTabs`); `V.tab` still
+holds the old keys, so `data-tab="deliverables"` and the like work everywhere. The store is in the `delivery` section but needs the `money` page (`roleStops`, `navNow`).
+
+**Menus.** `moreMenu(id, rows, label)` is the small drop-down. Pages have at most one.
+
+**The Back button** (`backGuard` in ui.js): opening a window pushes one marked history step, so Back closes it. Do not call `history.pushState` elsewhere.
+
+**Drafts** (`public/js/drafts.js`): unsaved forms, workflows and emails to a client, kept in this browser per login. Nothing goes live from a draft.
+
+**Refunds.** `part.refunds` on a payment; `refundPart`, `refunds`, `refundLeft`. `invTotals` returns `refunded`, `paid` is what was kept, and `balance` does not go up again.
+`payments()` and `moneyLines()` carry a refund as a negative line on its own day. Real money moves only through `POST /api/refund`: owner only, Stripe only, the
+amount checked by `refundAsk` against the studio's records, with an idempotency key.
+
+**Late payments.** `settings.reminders.late` is a list of days and `call` adds a task (`lateStep`, `lateCall`). An account without `late` keeps one email. `from` is the
+day the schedule was chosen, so choosing one never sends a burst for old invoices.
+
+**Time zones.** `whenSay(local, tz, place)` in core.js: a call shows the client's time first, a session in person shows the time at the place. `appt.tz` is where the
+client was. Never build "day at time" for a client by hand; use `apptSay` or `whenSay`. `/book/<slug>/calendar/<token>` is the calendar file.
+
+**Proposals.** `pr.until` is the last day (`propEnded`), checked on the server for choosing, accepting and signing. `ppMid`: chosen but not signed, so they come back to the signature.
+
+**Contracts** use `{{client.fullNames}}`. `ensureFullNames` changes only a starter contract nobody edited; for the owner's own, Templates offers it (`fullNamesLeft`).
+
+**Forms.** Mistakes show under their own question (`check`, `mark`). `cfAsk` asks once about a likely slip (email ending, a past event date) and never blocks.
+New lead forms start with `early` on.
+
+**Switching a workflow off** asks about the people already in it (`wfOffAsk`). **Tips** show on Home only.
+## Lead matching, Meta, recordings, email from the lead page (3.9.0)
+
+**One person, one lead.** `openLead(email)` finds the open lead for an application, `leadForBooking(email, plain)` the lead or client for a booking (`plain`: a call type that
+is not a sales call, which never moves a stage). The email is the only match; a different email is never guessed. A repeat application joins the open lead, sets `againAt`
+(which counts as its date on the pipeline) and tells the owner "Applied again". A planner with another date and another name stays separate.
+`wakeLead`: an imported lead (`imp` + `noAuto`) that applies or books gets automation back, unless the owner switched it off by hand (`autoOff`). `autoFrom` stops anything from before that moment.
+
+**What Meta gets.** `p.web` (address, browser, `_fbp`, `_fbc`, click and its time, page) is kept only while Meta is connected and never for a browser that sends Global Privacy
+Control (`webOf`, `webKeep`). It goes to Meta only (`metaSend`); do not show it, export it or put it in emails. The website around a form hands it over with a `crmWeb` message
+(`tellWeb` in embed.js). The form runs in a sandbox with no origin, so that message must use `'*'`; naming the origin drops it without an error.
+`s.once` on a meta step sends that event once for each person (`contact.metaSent`); a failed send clears it.
+
+**Recordings** (`addRecording`, `callMatch`): names in `settings.recNever` are left alone; then the exact meeting; then the person's email; then host + their name in the title + a
+close start (`recNamed`). Never by time alone, except Elevate's own recorder (`loose`). A recording on a call is never replaced.
+Secret `zoom_use`: '' puts recordings on leads, 'wf' only listens so workflows can start. Secret `calendly_all`: the hook covers the whole Calendly team.
+
+**Workflows without a lead** (`WF_STUDIO`): `recording_ready` and `group_call`. Only the steps in `STUDIO_STEPS` are allowed. Their runs have `studio: true` and no `projectId`, so
+code that reads `r.projectId` must cope with none.
+
+**Writing to a client.** `mailCompose(p, { to })` is the one window for a new email or a reply; `PT.emails` lists newest first, ten at a time.
+In the workflow builder a change in a typed box redraws after the press ends (`wfcDraw`), or the next box would lose what is typed.
+**Someone else who signs.** `notTheirs(m, p)`: email to or from another payer or signer, or holding their link, never goes into `portalSlice`. Whoever opens that link can sign as
+them, so any new list sent to the clients' page needs the same check. `otherWaits(c)`: while the clients can still type in the document, the other person cannot sign; `signContract`
+emails them (`mailOther`) once the clients' part is fixed. `otherWhat` starts blanks such as "Payor's full name" with that person's own details, never the clients'.
+## The domain tutorial (3.10.0)
+
+`DOM_GUIDE` in `public/js/portal.js` is the "Use your own domain" tutorial: one part per job, each with the second its chapter starts at in `public/help/domain.mp4` (`help.seek`).
+`help.open` takes `data-part`, so any screen can open the right part (Website, Settings, Your own domain does). If the video is made again, change the seconds.
+Cloudflare's screens in the video are drawings, on purpose. When Cloudflare or Squarespace rename a step, change the words here first. Keep the two warnings: a domain bought from Squarespace
+leaves a live Squarespace site when its nameservers change, and MX and TXT records are the owner's email and are never deleted.
+## Late fees and proposals that end (3.11.0)
+
+**Late fees.** `settings.payments.lateFee = { on, type, value, days, from }`, off by default. The server adds the fee in `tick` (`lateFees`), before the reminders. It lives on the
+payment: `part.lateFee`, and `part.amount` already includes it, so checkout, autopay and receipts need nothing special. `invTotals` returns `fees`; `invBase` is the total without them
+and is what a payment plan is built from. Never add a fee as an invoice item: items lock, and tax and discounts would apply. `lateFeeDay` holds every reason there is no fee
+(due before `from`, `project.noLateFee`, `feeOff`, automatic card payments on, a closed proposal). `markPaid` accepts the amount from before a fee was added or taken off, because
+someone may have the payment page open.
+
+**When a proposal ends.** `pr.endsAt` is the exact moment; `until` and `untilT` say it on the studio's clock; `endRule` counts hours from sent or first opened (`propClock`). Set it only through
+`propEndSet` / `propEndAt`. `propEnded` is the one test: not signed, or signed with the first payment due and unpaid. Then choosing, signing and paying are refused on the server
+(`docProp`, `invShut`, `payable().over`), reminders and late fees stop, and `dateLetGo` frees the date. Money that arrives anyway is always recorded and settles it. A proposal with only
+`until` (before 3.11.0) keeps its old rule: a whole day, and one signature is enough. `expNote` is the client's notice: its own sticky line, never a floating box over the page.

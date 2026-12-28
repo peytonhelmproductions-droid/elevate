@@ -29,10 +29,12 @@
     if (t.ga) pic('https://www.google-analytics.com/g/collect?v=2&tid=' + e(t.ga) + '&cid=' + e(id) + '&sid=' + Math.floor(now / 18e5) + '&sct=1&seg=1&_s=1&en=' + (what === 'visit' ? 'page_view' : 'generate_lead') + '&dl=' + e(page) + '&dr=' + e(ref || '') + '&dt=' + e(document.title));
   }
   // A calendar step is drawn by the page around this one (embed.js), because a calendar cannot run inside the locked box.
-  var hosted = false, waiting = null;
+  // web: what the website around this form knows about the ad click (embed.js). Opened by its own link, the form looks for itself.
+  var hosted = false, waiting = null, web = null, gpc = !!navigator.globalPrivacyControl, landed = Date.now();
+  var webOwn = function () { var c = function (n) { try { var m = new RegExp('(?:^|; )' + n + '=([^;]+)').exec(document.cookie); return m ? decodeURIComponent(m[1]).slice(0, 520) : ''; } catch (e) { return ''; } }; return gpc ? { gpc: 1 } : web || { fbp: c('_fbp'), fbc: c('_fbc'), click: qs.get('fbclid') || '', clk: qs.get('fbclid') ? landed : 0, url: (qs.get('_page') || location.href).split('#')[0].slice(0, 500) }; };
   window.addEventListener('message', function (e) {
     if (e.source !== window.parent || !e.data) return; var d = e.data;
-    if (d.crmFormHost) hosted = true;
+    if (d.crmFormHost) hosted = true; if (d.crmWeb && typeof d.crmWeb === 'object') web = d.crmWeb;
     if (typeof d.crmFormBooked === 'boolean' && waiting) { var w = waiting; waiting = null; w(d.crmFormBooked); }
   });
   /* Results for the studio: this page tells the server that the form was opened, that someone started it, and which questions got
@@ -43,6 +45,8 @@
   var touched = function (e) { var el = (e.composedPath && e.composedPath()[0]) || e.target; if (!el || !el.name || String(el.name).indexOf('a_') !== 0) return; var has = el.type === 'checkbox' || el.type === 'radio' ? el.checked : String(el.value || '').trim() !== ''; mark('start'); if (has) mark('q:' + String(el.name).slice(2)); };
   root.addEventListener('input', touched, true); root.addEventListener('change', touched, true);
   window.addEventListener('pagehide', function () { send(true); });
+  // The window with the calendar was closed without a time: this opens it again.
+  var askCal = null; root.addEventListener('click', function (e) { if (askCal && e.target.closest && e.target.closest('[data-cal-open]')) { e.preventDefault(); askCal(); } });
   call('GET').then(function (r) {
     var form = r.form; document.title = form.name + ' · ' + r.studio;
     var bk = form.booking && form.booking.when ? form.booking : null;
@@ -55,11 +59,11 @@
     if (embed) document.documentElement.style.background = 'transparent';
     cfMount(root, form, {
       look: r.look, embed: embed, params: cfParams(location.search, { page: location.href, ref: document.referrer }), onDraw: function () { tell(); setTimeout(tell, 300); setTimeout(tell, 1500); },
-      onSubmit: function (answers, hp, x) { return call('POST', { stamp: r.stamp || '', answers: answers, website_url: hp, part: !!(x && x.part), peek: !!(x && x.peek), resume: (x && x.resume) || '' }); },
+      onSubmit: function (answers, hp, x) { return call('POST', { stamp: r.stamp || '', web: webOwn(), answers: answers, website_url: hp, part: !!(x && x.part), peek: !!(x && x.peek), resume: (x && x.resume) || '' }); },
       // Without the page around it answering (the form was put in a frame by hand), the calendar step is skipped.
       onCalendar: !bk ? null : function (answers, opt) {
         if (!hosted) return Promise.resolve(true);
-        return new Promise(function (done) { waiting = done; say({ crmFormCalendar: { name: String(answers[bk.nameId] || '').slice(0, 120), email: String(answers[bk.emailId] || '').slice(0, 200), back: !!(opt && opt.back) } }); });
+        return new Promise(function (done) { waiting = done; askCal = function () { say({ crmFormCalendar: { name: String(answers[bk.nameId] || '').slice(0, 120), email: String(answers[bk.emailId] || '').slice(0, 200), back: !!(opt && opt.back) } }); }; askCal(); });
       },
       onSaved: function (answers) {
         say({ crmFormSubmitted: KEY, crmFormTags: r.tags || null }); if (r.tags && !framed) count(r.tags, 'lead', location.href.split('#')[0], document.referrer, qs.get('fbclid'));

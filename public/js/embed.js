@@ -9,12 +9,18 @@
   var base = new URL(s.src).origin, KEEP = /^(utm_|gclid$|fbclid$|msclkid$|ttclid$|gbraid$|wbraid$)/;
   // Remember where this visitor came from, so the form still knows after they click through a few pages.
   var here = new URLSearchParams(location.search), found = {}, any = false, saved = {};
-  here.forEach(function (v, k) { if (KEEP.test(k)) { found[k] = String(v).slice(0, 300); any = true; } });
+  here.forEach(function (v, k) { if (KEEP.test(k)) { found[k] = String(v).slice(0, 500); any = true; } });
   try { if (any) localStorage.setItem('crm_ad_tracking', JSON.stringify(found)); else saved = JSON.parse(localStorage.getItem('crm_ad_tracking') || '{}') || {}; } catch (e) { saved = {}; }
+  /* What Meta needs to match an ad click: its own two cookies on this website, and when the visitor arrived from the ad. Handed to the form or the
+     booking page in the frame, which cannot see them by itself. Nothing for a browser that asks not to be followed. */
+  var clickAt = 0; try { var ck = found.fbclid || saved.fbclid || '', had = JSON.parse(localStorage.getItem('crm_ad_click') || '{}') || {}; if (ck) { clickAt = had.c === ck ? Number(had.t) || 0 : 0; if (!clickAt) { clickAt = Date.now(); localStorage.setItem('crm_ad_click', JSON.stringify({ c: ck, t: clickAt })); } } } catch (e) { clickAt = found.fbclid ? Date.now() : 0; }
+  var cookie = function (n) { try { var m = new RegExp('(?:^|; )' + n + '=([^;]+)').exec(document.cookie); return m ? decodeURIComponent(m[1]).slice(0, 520) : ''; } catch (e) { return ''; } };
+  var webNow = function () { return navigator.globalPrivacyControl ? { gpc: 1 } : { fbp: cookie('_fbp'), fbc: cookie('_fbc'), click: found.fbclid || saved.fbclid || '', clk: clickAt, url: location.href.split('#')[0].slice(0, 500) }; }, webSaid = '';
+  var tellWeb = function (frame, any) { var w = webNow(), j = JSON.stringify(w); if (j === webSaid) return; webSaid = j; try { frame.contentWindow.postMessage({ crmWeb: w }, any ? '*' : base); } catch (e) { /* the frame is gone */ } };
   var token = s.getAttribute('data-form'), studio = s.getAttribute('data-booking'); if (!token && !studio) return;
   var q = new URLSearchParams(); q.set('embed', '1');
-  Object.keys(saved).forEach(function (k) { if (KEEP.test(k)) q.set(k, String(saved[k]).slice(0, 300)); });
-  here.forEach(function (v, k) { if (k !== 'embed' && k.charAt(0) !== '_') q.set(k, String(v).slice(0, 300)); });
+  Object.keys(saved).forEach(function (k) { if (KEEP.test(k)) q.set(k, String(saved[k]).slice(0, 500)); });
+  here.forEach(function (v, k) { if (k !== 'embed' && k.charAt(0) !== '_') q.set(k, String(v).slice(0, 500)); });
   q.set('_page', location.href.split('#')[0].slice(0, 500)); if (document.referrer) q.set('_ref', document.referrer.slice(0, 500));
   if (studio) {
     var type = s.getAttribute('data-type') || '', label = s.getAttribute('data-button');
@@ -37,7 +43,7 @@
       });
     } else { b.loading = 'lazy'; s.parentNode.insertBefore(b, s); }
     window.addEventListener('message', function (e) {
-      if (e.source !== b.contentWindow || !e.data) return; var d = e.data;
+      if (e.source !== b.contentWindow || !e.data) return; var d = e.data; tellWeb(b);
       if (typeof d.crmBookHeight === 'number') b.style.height = Math.min(6000, Math.max(300, d.crmBookHeight)) + 'px';
       if (d.crmBooked) { try { window.dispatchEvent(new CustomEvent('crmbooking:booked', { detail: { type: type } })); } catch (x) { /* older browsers */ } }
       if (typeof d.crmBookRedirect === 'string' && /^https?:\/\//i.test(d.crmBookRedirect)) location.href = d.crmBookRedirect;
@@ -64,24 +70,38 @@
       u = base + '/book/' + encodeURIComponent(bk.slug) + (bk.type ? '/' + encodeURIComponent(bk.type) : '') + '?' + (function () { var e = new URLSearchParams(q.toString()); e.set('embed', '1'); return e.toString(); })() + '#' + h.toString(); calKind = 'elevate';
     }
     if (!u) return answer(true);   // no calendar to show: carry on without one
-    calBox = document.createElement('div'); calBox.className = 'crm-form-calendar';
-    calBox.style.cssText = full ? 'position:fixed;inset:0;background:' + (calKind === 'calendly' ? '#fff' : 'transparent') : 'width:100%';
-    if (who.back) { var bb = document.createElement('button'); bb.type = 'button'; bb.textContent = 'Back to the questions'; bb.style.cssText = (full ? 'position:fixed;left:12px;bottom:12px;z-index:2;box-shadow:0 6px 20px rgba(0,0,0,.25);' : 'display:block;margin:0 0 8px;') + 'font:600 14px system-ui,sans-serif;padding:10px 15px;border:1px solid #c9cedb;border-radius:999px;background:#fff;color:#111;cursor:pointer'; bb.addEventListener('click', function () { answer(false); }); calBox.appendChild(bb); }
-    var bar = null; if (full) { bar = document.createElement('div'); bar.textContent = 'Last step: pick a time'; bar.style.cssText = 'position:absolute;left:0;right:0;top:0;height:52px;display:flex;align-items:center;justify-content:center;font:600 16px system-ui,sans-serif;color:#111;background:#fff;border-bottom:1px solid #e3e6ee;z-index:1'; calBox.appendChild(bar); }
+    /* Two ways to show it: in place of the form, or in a window over it. The form's own page always uses the window, over the form's own background,
+       so it never looks like another page. Closing the window without a time leaves a button to open it again. */
+    var over = full || bk.show === 'over', btnCss = 'font:600 14px system-ui,sans-serif;padding:9px 14px;border:1px solid #c9cedb;border-radius:999px;background:#fff;color:#111;cursor:pointer';
+    calBox = document.createElement('div'); calBox.className = 'crm-form-calendar' + (over ? ' over' : '');
     cal = document.createElement('iframe'); cal.src = u; cal.title = 'Pick a time';
-    cal.style.cssText = full ? 'position:absolute;left:0;right:0;top:52px;bottom:0;width:100%;height:calc(100% - 52px);border:0;display:block' : 'width:100%;border:0;display:block;min-height:700px;height:' + (calKind === 'calendly' ? '1000px' : '700px') + ';background:transparent';
+    if (over) {
+      calBox.setAttribute('role', 'dialog'); calBox.setAttribute('aria-modal', 'true'); calBox.setAttribute('aria-label', 'Pick a time');
+      calBox.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(10,12,20,.5);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:max(12px,3vh) 12px;box-sizing:border-box';
+      var card = document.createElement('div'); card.style.cssText = 'width:100%;max-width:1020px;height:min(860px,94vh);background:#fff;border-radius:16px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 24px 70px rgba(0,0,0,.35)';
+      var bar = document.createElement('div'); bar.style.cssText = 'flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px 12px 20px;font:600 16px system-ui,sans-serif;color:#111;border-bottom:1px solid #e6e8ef'; var ti = document.createElement('span'); ti.textContent = 'Last step: pick a time'; bar.appendChild(ti);
+      var x = document.createElement('button'); x.type = 'button'; x.textContent = who.back ? 'Back to the questions' : 'Close'; x.style.cssText = btnCss;
+      var shut = function () { document.removeEventListener('keydown', esc); if (who.back) return answer(false); if (calBox) { calBox.remove(); calBox = null; cal = null; } }, esc = function (k) { if (k.key === 'Escape' && calBox) shut(); };
+      x.addEventListener('click', shut); document.addEventListener('keydown', esc); bar.appendChild(x); card.appendChild(bar);
+      cal.style.cssText = 'flex:1;width:100%;min-height:0;border:0;display:block;background:' + (calKind === 'calendly' ? '#fff' : 'transparent'); card.appendChild(cal); calBox.appendChild(card); document.body.appendChild(calBox); try { x.focus({ preventScroll: true }); } catch (z) { /* older browsers */ }
+      return;
+    }
+    calBox.style.cssText = 'width:100%';
+    if (who.back) { var bb = document.createElement('button'); bb.type = 'button'; bb.textContent = 'Back to the questions'; bb.style.cssText = 'display:block;margin:0 0 8px;' + btnCss; bb.addEventListener('click', function () { answer(false); }); calBox.appendChild(bb); }
+    cal.style.cssText = 'width:100%;border:0;display:block;min-height:700px;height:' + (calKind === 'calendly' ? '1000px' : '700px') + ';background:transparent';
     calBox.appendChild(cal); f.parentNode.insertBefore(calBox, f.nextSibling); f.style.display = 'none';
-    try { calBox.scrollIntoView({ block: 'nearest' }); } catch (x) { /* older browsers */ }
+    // The questions may have been long: bring the top of the calendar into view, where the form was.
+    try { var r = calBox.getBoundingClientRect(); if (r.top < 0 || r.top > window.innerHeight * 0.6) window.scrollTo({ top: Math.max(0, r.top + window.pageYOffset - 90), behavior: 'smooth' }); } catch (z) { /* older browsers */ }
   };
   window.addEventListener('message', function (e) {
-    if (!cal || e.source !== cal.contentWindow || !e.data) return; var d = e.data;
+    if (!cal || e.source !== cal.contentWindow || !e.data) return; var d = e.data; if (calKind === 'elevate' && e.origin === base) { webSaid = ''; tellWeb(cal); }
     if (calKind === 'calendly') {
       if (e.origin !== 'https://calendly.com') return;
-      if (!full && d.event === 'calendly.page_height' && d.payload && parseInt(d.payload.height, 10) > 0) cal.style.height = Math.min(4000, Math.max(500, parseInt(d.payload.height, 10))) + 'px';
+      if (!calBox.classList.contains('over') && d.event === 'calendly.page_height' && d.payload && parseInt(d.payload.height, 10) > 0) cal.style.height = Math.min(4000, Math.max(500, parseInt(d.payload.height, 10))) + 'px';
       if (d.event === 'calendly.event_scheduled') answer(true);
     } else {
       if (e.origin !== base) return;
-      if (!full && typeof d.crmBookHeight === 'number') cal.style.height = Math.min(6000, Math.max(300, d.crmBookHeight)) + 'px';
+      if (!calBox.classList.contains('over') && typeof d.crmBookHeight === 'number') cal.style.height = Math.min(6000, Math.max(300, d.crmBookHeight)) + 'px';
       if (d.crmBooked) setTimeout(function () { answer(true); }, 900);
     }
   });
@@ -95,7 +115,8 @@
   }
   // Messages are trusted only when they come from this exact frame.
   window.addEventListener('message', function (e) {
-    if (e.source !== f.contentWindow || !e.data) return; var d = e.data;
+    if (e.source !== f.contentWindow || !e.data) return; var d = e.data; tellWeb(f, true);   // the form runs in a locked box with no address of its own, so the message goes to that frame and no address can be named
+    // Sent often enough that a cookie set a moment after the page opened is not missed.
     if (typeof d.crmFormHeight === 'number' && !full) f.style.height = Math.min(6000, Math.max(200, d.crmFormHeight)) + 'px';
     if (d.crmFormHello) { try { f.contentWindow.postMessage({ crmFormHost: 1 }, '*'); } catch (x) { /* the form is gone */ } }
     if (d.crmFormCalendar && !cal) {
