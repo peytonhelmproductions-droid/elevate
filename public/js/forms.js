@@ -43,6 +43,9 @@ function cfSteps(form) { return cfPages(form).map(pg => { const out = []; let cu
 /* One question at a time can fill the whole page with no card around it (style.open): big words, a line to type on, lettered choices that answer to
    the keyboard, and the progress along the top. New forms start that way. A form with a picture behind it keeps its card, so the words stay readable. */
 const cfIsOpen = (form, o, st) => cfIsSteps(form, o) && st.open === true && !cfUrl(st.bgImage);
+/* The question a form is partly sent from (form.partAt), when the owner chose one: nothing is saved before people move on from it. If that question was
+   removed, the last contact question takes its place. */
+const cfPoint = form => { if (!form.early || !form.partAt) return null; const l = form.fields || []; return l.find(x => x.id === form.partAt && !CF_LAYOUT.includes(x.type) && x.type !== 'hidden') || l.filter(x => ['email', 'phone', 'tel'].includes(x.type)).pop() || null; };
 const cfIsSteps = (form, o) => !!(o && o.paged && form.flow === 'steps');
 /* A calendar step. "after": shown once the form is sent. "gate": a time must be picked before the form is sent.
    "middle": shown after the first page; the rest of the questions follow. The page around the form draws the calendar. */
@@ -130,7 +133,7 @@ function cfVars(st, embed) {
     `--cf-bw:${st.border ? 1 : 0}px`, `--cf-shadow:${st.shadow ? '0 12px 40px rgba(0,0,0,.14)' : 'none'}`, `--cf-outer:${embed ? 4 : 24}px`,
     `--cf-bbg:${cfColor(st.btnBg)}`, `--cf-btext:${cfColor(st.btnText)}`, `--cf-bradius:${n(st.btnRadius, 10)}px`, `--cf-bwidth:${st.btnWidth === 'full' ? '100%' : 'auto'}`,
     `--cf-bjust:${{ left: 'flex-start', center: 'center', right: 'flex-end' }[st.btnAlign] || 'flex-start'}`, `--cf-bpad:${st.btnSize === 'lg' ? '1em 2em' : st.btnSize === 'sm' ? '.5em 1em' : '.75em 1.5em'}`
-  ].concat(cfTextVars(st)).join(';');
+  ].concat(st.qgap != null && st.qgap !== '' ? [`--cf-qgap:${Math.min(60, n(st.qgap, 8))}px`] : [], cfTextVars(st)).join(';');   // --cf-qgap: only when the studio chose a space between a question and its answers
 }
 
 const CF_CSS = `
@@ -148,7 +151,9 @@ const CF_CSS = `
 .cf-q2 .cf-w1 .cf-opts.cf-oc-3{grid-template-columns:repeat(2,minmax(0,1fr))} .cf-q3 .cf-w1 .cf-opts[class*="cf-oc-"]{grid-template-columns:minmax(0,1fr)}
 @container (max-width:559px){.cf-grid.cf-q3{grid-template-columns:repeat(2,minmax(0,1fr))} .cf-q3 .cf-field.cf-end{align-self:auto}} @container (max-width:430px){.cf-field.cf-w1,.cf-field.cf-w2{grid-column:1/-1}}
 .cf-label{font-family:var(--cf-lfont,inherit);font-weight:var(--cf-lweight,600);font-style:var(--cf-lstyle,normal);text-decoration:var(--cf-ldeco,none);color:var(--cf-label);font-size:var(--cf-lsize,.94em);padding:0}
-.cf-field legend.cf-label{margin-bottom:8px}
+/* The space under a question. Without a choice it is what it always was: 8px over choices, the field's own gap (6px, or 10px on a full page) over a box to type in.
+   :where keeps these as weak as a plain class, so a form's own CSS still wins. */
+.cf-field legend.cf-label{margin-bottom:var(--cf-qgap,8px)} :where(div.cf-field)>.cf-label{margin-bottom:calc(var(--cf-qgap,6px) - 6px)}
 .cf-field.cf-t-hidden{grid-column:auto;font-size:.82em}
 .cf-req{color:var(--cf-accent)}
 .cf-help{color:var(--cf-muted);font-size:.86em}
@@ -205,12 +210,14 @@ select.cf-input{appearance:none;-webkit-appearance:none;padding-right:2.6em;back
 @media (hover:none){.cf-hint{display:none}}
 .cf-open{position:relative} .cf-open:not(.cf-embed){display:flex;flex-direction:column;justify-content:center} .cf-open>.cf-box{width:100%} .cf-open:not(.cf-embed){background:var(--cf-bg)} .cf-open .cf-box{background:none;border:0;box-shadow:none;padding:min(var(--cf-pad),20px) max(16px,min(6cqi,44px));max-width:max(var(--cf-width),720px)} .cf-open .cf-prog{position:absolute;left:0;right:0;top:0;margin:0;border-radius:0}
 .cf-open.cf-embed .cf-box{padding-top:34px;padding-bottom:24px}
-.cf-open .cf-field,.cf-open legend{position:relative} .cf-open .cf-field{gap:10px} .cf-open .cf-st .cf-label{font-size:var(--cf-lsize,clamp(1.35em,4.4cqi,1.8em))} .cf-open .cf-title{font-size:min(var(--cf-tsize,2.3em),13vw)}
+.cf-open .cf-field,.cf-open legend{position:relative} .cf-open .cf-field{gap:10px} :where(.cf-open div.cf-field)>.cf-label{margin-bottom:calc(var(--cf-qgap,10px) - 10px)} .cf-open .cf-st .cf-label{font-size:var(--cf-lsize,clamp(1.35em,4.4cqi,1.8em))} .cf-open .cf-title{font-size:min(var(--cf-tsize,2.3em),13vw)}
 .cf-open :is(div.cf-field,legend)[data-n]::before{content:attr(data-n);position:absolute;right:calc(100% + 12px);top:.42em;font-size:18px;font-weight:600;color:var(--cf-accent);line-height:1.4;font-variant-numeric:tabular-nums} @container (max-width:640px){.cf-open :is(div.cf-field,legend)[data-n]::before{position:static;display:block;margin-bottom:-6px}}
 .cf-open .cf-input{background-color:transparent;border:0;border-bottom:2px solid color-mix(in srgb,var(--cf-text) 28%,transparent);border-radius:0;padding:.4em 0;font-size:var(--cf-asize,1.35em);color:var(--cf-text)} .cf-open .cf-input:focus{outline:0;border-bottom-color:var(--cf-accent)} .cf-open textarea.cf-input{min-height:3.6em} .cf-open select.cf-input{padding-right:2em;background-position:right .3em center} .cf-open select.cf-input option{color:#16181f;background:#fff}
 .cf-open .cf-opts{counter-reset:cfo} .cf-open .cf-o-box:not([class*="cf-oc-"]){align-items:flex-start} .cf-open .cf-o-box:not([class*="cf-oc-"]) .cf-opt{min-width:min(280px,100%);max-width:100%}
 .cf-open .cf-o-box .cf-opt::before{counter-increment:cfo;content:counter(cfo,upper-alpha);flex:none;width:1.75em;height:1.75em;display:grid;place-items:center;border:1px solid var(--cf-fborder);border-radius:5px;font-size:.8em;font-weight:700} .cf-open .cf-o-box .cf-opt:has(input:checked)::before,.cf-open .cf-o-box .cf-opt.cf-sel::before{background:var(--cf-accent);border-color:var(--cf-accent);color:var(--cf-bbg-ink,#fff)}
 .cf-open .cf-o-box .cf-opt input{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none} .cf-open .cf-o-box .cf-opt:has(input:focus-visible){outline:2px solid var(--cf-accent);outline-offset:2px}
+.cf-steps .cf-btn,.cf-steps .cf-back{white-space:nowrap}
+@container (max-width:480px){.cf-hint{display:none} .cf-steps .cf-actions{gap:10px;margin-top:.5em} .cf-steps .cf-back{margin:0;flex:none} .cf-steps .cf-btn{flex:1 1 auto;min-width:0;white-space:normal} .cf-steps .cf-st .cf-label{font-size:var(--cf-lsize,1.3em);line-height:1.22} .cf-steps .cf-opts:not(.cf-o-pill){gap:8px} .cf-steps .cf-o-box .cf-opt{padding:.6em .8em;gap:.7em;line-height:1.35;width:100%} .cf-open .cf-box{padding-top:28px;padding-bottom:20px}}
 .cf-wait{color:var(--cf-muted);text-align:var(--cf-align)}
 @keyframes cf-up{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}} @keyframes cf-down{from{opacity:0;transform:translateY(-18px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:no-preference){.cf-steps .cf-in{animation:cf-up .34s cubic-bezier(.2,.7,.2,1)} .cf-steps .cf-in-b{animation:cf-down .34s cubic-bezier(.2,.7,.2,1)} .cf-prog i{transition:width .35s ease} .cf-o-box .cf-opt,.cf-o-pill .cf-opt{transition:border-color .15s,box-shadow .15s,background-color .15s,color .15s}}
@@ -247,7 +254,7 @@ function cfFieldHTML(fl, val, opt) {
   return wrap(`${label}<input class="cf-input" id="${id}" name="${id}" type="${type}" value="${cfEsc(v)}"${type === 'date' && (o.cfForm || {}).pickDate ? ' data-cal="1"' : ''}${ph}${req}${fl.type === 'email' ? ' autocomplete="email"' : fl.type === 'phone' ? ' autocomplete="tel"' : ''}>${help}`);
 }
 const cfFieldsHTML = (form, answers, opt) => { const o = opt || {}; opt = Object.assign({}, o, { cfForm: form, cfSteps: cfIsSteps(form, o), cfCols: cfCols(form) }); if (opt.cfCols > 1) { opt.cfEnds = new Set(); cfPages(form).forEach(pg => cfRowEnds(pg, opt.cfCols).forEach(x => opt.cfEnds.add(x))); } if (!o.paged) return (form.fields || []).map(fl => cfFieldHTML(fl, (answers || {})[fl.id], opt)).join('');
-  let num = 0; if (cfIsSteps(form, o)) return cfSteps(form).map((sts, i) => `<div class="cf-pg" data-pg="${i}"${i ? ' hidden' : ''}>${sts.map((grp, j) => `<div class="cf-st${!i && !j ? ' cf-in' : ''}" data-st="${j}"${j ? ' hidden' : ''}>${grp.map(fl => cfFieldHTML(Object.assign({}, fl, { width: '' }), (answers || {})[fl.id], Object.assign({}, opt, { cfNum: CF_LAYOUT.includes(fl.type) || fl.type === 'hidden' ? 0 : ++num }))).join('')}</div>`).join('')}</div>`).join('');
+  let num = 0; if (cfIsSteps(form, o)) return cfSteps(form).map((sts, i) => `<div class="cf-pg" data-pg="${i}"${i ? ' hidden' : ''}>${sts.map((grp, j) => `<div class="cf-st${!i && !j ? ' cf-in' : ''}" data-st="${j}"${j ? ' hidden' : ''}>${grp.map(fl => cfFieldHTML(Object.assign({}, fl, { width: '' }), (answers || {})[fl.id], Object.assign({}, opt, { cfNum: !(form.style || {}).qNums || CF_LAYOUT.includes(fl.type) || fl.type === 'hidden' ? 0 : ++num }))).join('')}</div>`).join('')}</div>`).join('');
   return cfPages(form).map((pg, i) => `<div class="cf-pg" data-pg="${i}"${i ? ' hidden' : ''}>${pg.map(fl => cfFieldHTML(fl, (answers || {})[fl.id], opt)).join('')}</div>`).join(''); };   // one page at a time on a live form
 
 /* The whole form: logo, title, intro, fields and button. */
@@ -259,14 +266,13 @@ function cfTotal(form, a) { let n = 0; (form.fields || []).forEach(fl => { if (!
 const cfShows = form => form.showPrices !== false && cfHasPrices(form);
 function cfHTML(form, opt) {
   const o = opt || {}, st = cfStyle(form, o.look), logo = cfUrl(st.logo);
-  const calNext = ['gate', 'after'].includes(cfBooking(form, o));   // a calendar follows the last question: the button says so
-  const label = calNext ? 'Next: pick a time' : st.btnLabel || (form.kind === 'questionnaire' ? 'Submit' : 'Send'), steps = cfIsSteps(form, o), many = o.paged && (cfPages(form).length > 1 || (steps && cfSteps(form)[0].length > 1));
-  return `<div class="cf${o.embed ? ' cf-embed' : ''}${cfIsOpen(form, o, st) ? ' cf-open' : ''}" style="${cfEsc(cfVars(st, o.embed))}"><div class="cf-box${steps ? ' cf-steps' : ''}">${steps ? '<div class="cf-prog" aria-hidden="true"><i></i></div>' : ''}
+  const calNext = ['gate', 'after'].includes(cfBooking(form, o));   // a calendar follows the last question, so the button is one more Next
+  const label = calNext ? 'Next' : st.btnLabel || (form.kind === 'questionnaire' ? 'Submit' : 'Send'), steps = cfIsSteps(form, o), many = o.paged && (cfPages(form).length > 1 || (steps && cfSteps(form)[0].length > 1));
+  return `<div class="cf${o.embed ? ' cf-embed' : ''}${cfIsOpen(form, o, st) ? ' cf-open' : ''}" style="${cfEsc(cfVars(st, o.embed))}"><div class="cf-box${steps ? ' cf-steps' : ''}">${steps && (form.style || {}).prog !== false ? '<div class="cf-prog" aria-hidden="true"><i></i></div>' : ''}
     ${logo ? `<img class="cf-logo" src="${cfEsc(logo)}" alt="">` : ''}${st.titleOn === true && form.name ? `<h1 class="cf-title">${cfEsc(form.name)}</h1>` : ''}${st.showIntro !== false && form.intro ? `<p class="cf-intro">${cfText(form.intro, o)}</p>` : ''}
     <form class="cf-form" data-form="${cfEsc(o.formAttr || 'pub.form')}" novalidate><div class="cf-grid${cfCols(form) > 1 ? ' cf-q' + cfCols(form) : ''}">${cfFieldsHTML(form, o.answers, o) || (o.pick ? '<div class="cf-empty">Add a field to get started.</div>' : '')}
       <div class="cf-hp" aria-hidden="true"><label>Leave this empty<input name="website_url" tabindex="-1" autocomplete="off"></label></div>
       <div class="cf-error" role="alert" hidden></div>
-      ${form.early && form.kind !== 'questionnaire' && !o.pick && (form.fields || []).some(fl => ['email', 'phone', 'tel'].includes(fl.type)) ? '<p class="cf-save">Your details are saved as you go.</p>' : ''}
       ${cfShows(form) ? `<div class="cf-total" aria-live="polite"><span>Total so far</span><b>${cfEsc(cfMoney(cfTotal(form, o.answers), form))}</b></div>` : ''}
       <div class="cf-actions">${o.paged ? '<button class="cf-back" type="button" hidden>Back</button>' : ''}<button class="cf-btn btn primary" type="submit" data-send="${cfEsc(label)}">${cfEsc(many ? 'Next' : label)}</button>${steps ? '<span class="cf-hint">or press Enter</span>' : ''}</div></div></form></div></div>`;
 }
@@ -361,9 +367,20 @@ function cfMount(host, form, opt) {
   const draw = html => { root.innerHTML = css + html; sel(); if (o.onDraw) o.onDraw(root); };
   if (!o.pick && o.paged == null) o.paged = true;   // a live form shows one page at a time; the builder's preview shows them all
   let pg = 0, stp = 0, booked = false, resume = '', busy = false, earlyDone = false; const trail = [];
-  // "Save their details as soon as they give them": once an email or phone number has been answered and they move on, what they
-  // have typed so far is saved as a lead. It happens once; the finished form is added to the same lead.
-  let earlyP = null; const early = async (a, hp) => { if (!form.early || resume || earlyDone || !o.onSubmit || cfBooking(form, o) === 'middle') return; if (!(form.fields || []).some(fl => (fl.type === 'email' || fl.type === 'phone' || fl.type === 'tel') && a[fl.id])) return; earlyDone = true; try { const r = await o.onSubmit(a, hp, { part: true }); resume = (r && r.resume) || ''; } catch (x) { /* the form carries on; everything is sent at the end */ } };
+  /* "Save their details as soon as they give them": once an email or phone number has been given, what they have answered so far is saved as a lead.
+     After that every answer is added to the same lead as they go, and once more when they leave the page, so someone who stops halfway keeps everything
+     they gave. One save runs at a time and only the newest answers wait behind it. Nothing here ever holds the visitor up. */
+  let earlyP = null, earlyN = 0, earlyWas = '', earlyNext = null, earlyAt = 0; const reach = a => (form.fields || []).some(fl => (fl.type === 'email' || fl.type === 'phone' || fl.type === 'tel') && a[fl.id]);
+  const point = cfPoint(form), ptAt = point ? (form.fields || []).indexOf(point) : -1; let past = !point;
+  // Have they moved on from the chosen question? Also true when a rule took them past it.
+  const passing = (n, k) => { if (past) return; const at = k ? groups[n].slice(0, k).flat() : cfPages(form).slice(0, n).flat(); if (at.some(fl => (form.fields || []).indexOf(fl) >= ptAt)) past = true; };
+  const earlyOn = () => !!form.early && past && !!o.onSubmit && !o.pick && !earlyDone && cfBooking(form, o) !== 'middle';
+  const early = (a, hp, now) => {
+    const say = JSON.stringify(a); if (!earlyOn() || earlyN >= 90 || !reach(a) || say === earlyWas) return earlyP; earlyNext = { a, hp, say }; earlyWas = say; if (now) earlyAt = 0; if (earlyP) return earlyP;
+    const run = async () => { while (earlyNext && !earlyDone) { const wait = resume ? 1200 - (Date.now() - earlyAt) : 0; if (wait > 0) await new Promise(r => setTimeout(r, wait)); const n = earlyNext; if (!n || earlyDone) break; earlyNext = null; earlyAt = Date.now(); earlyN++; try { const r = await o.onSubmit(n.a, n.hp, { part: true, resume: resume }); if (r && r.resume) resume = r.resume; else earlyDone = true; } catch (x) { if (earlyWas === n.say) earlyWas = ''; /* tried again with the next answer; everything is sent at the end anyway */ } } earlyP = null; };
+    return (earlyP = run()); };
+  // The finished form is about to go: nothing more is saved behind it, and a save already on its way is waited for.
+  const earlyStop = async () => { earlyNext = null; const p = earlyP; if (p) { earlyAt = 0; await p; } };
   const steps = cfIsSteps(form, o), groups = steps ? cfSteps(form) : null, book = cfBooking(form, o);
   draw(cfHTML(form, o)); if (form.pickDate && (!o.pick)) cfCalendar(root, () => { if (o.onDraw) o.onDraw(root); });
   if (root.__cf) root.removeEventListener('submit', root.__cf.submit), root.removeEventListener('click', root.__cf.click), root.removeEventListener('change', root.__cf.change);
@@ -379,25 +396,25 @@ function cfMount(host, form, opt) {
     const bad = Array.from(box.querySelectorAll('.cf-input,input[type=radio],input[type=checkbox]')).find(x => !x.checkValidity());
     if (miss.length || bad) { err.textContent = miss.length ? (steps ? 'Please answer this one.' : 'Please answer: ' + miss.join(', ')) : 'Check the highlighted answer.'; err.hidden = false; if (bad && !miss.length && bad.reportValidity) bad.reportValidity(); return; }
     err.hidden = true;
-    if (steps && stp < groups[pg].length - 1) { if (!earlyDone) earlyP = early(a, hp); trail.push([pg, stp]); show(f, pg, stp + 1); return; }   // saved behind the scenes: nobody waits for it
+    if (steps && stp < groups[pg].length - 1) { passing(pg, stp + 1); early(a, hp); trail.push([pg, stp]); show(f, pg, stp + 1); if (o.onStep) o.onStep(); return; }   // saved behind the scenes: nobody waits for it
     busy = true;
     try {
       if (o.paged) {
         const n = cfNext(form, a, pg), last = cfPages(form).length - 1;
-        if (n === 'end') { const e = cfEnding(form, a, pg); draw(cfEndHTML(form, o, e.msg)); if (o.onEnd) o.onEnd(a, e); return; }
+        if (n === 'end') { const e = cfEnding(form, a, pg); draw(cfEndHTML(form, o, e.msg)); if (earlyP || resume) { early(a, hp, true); if (earlyP) await Promise.race([earlyP, new Promise(r => setTimeout(r, 2500))]); } if (o.onEnd) o.onEnd(a, e); return; }
         if (n <= last) {
           if (book === 'middle' && pg === 0 && !booked) {   // contact details first, then the calendar, then the rest
             if (!(await calendar(f, a, true))) return; booked = true;
             try { const r = await o.onSubmit(a, hp, { part: true }); resume = (r && r.resume) || ''; } catch (x) { /* the booking is made; the full form is sent at the end */ }
           }
-          if (!earlyDone) earlyP = early(a, hp); trail.push([pg, stp]); show(f, n, 0); return;
+          passing(n, 0); early(a, hp, true); trail.push([pg, stp]); show(f, n, 0); if (o.onStep) o.onStep(); return;
         }
       }
       if (!o.paged) { const pth = cfPath(form, a); if (pth.ended) { const e = cfEnding(form, a, pth.pages[pth.pages.length - 1]); draw(cfEndHTML(form, o, e.msg)); if (o.onEnd) o.onEnd(a, e); return; } }   // a form on one page ends here, before anything is sent
       if (!o.onSubmit) return;
       // "Must pick a time": people a rule sends elsewhere (not a fit, say) skip the calendar and are sent straight on.
       if (book === 'gate' && !booked) { let ruled = false; try { const pk = await o.onSubmit(a, hp, { peek: true }); ruled = !!(pk && pk.ruled); } catch (x) { /* could not ask: show the calendar */ } if (!ruled) { if (!(await calendar(f, a, true))) return; booked = true; } }
-      btn.disabled = true; if (earlyP) await earlyP;   // the finished form goes to the lead that was just started
+      btn.disabled = true; await earlyStop();   // the finished form goes to the lead that was just started
       try {
         const r = await o.onSubmit(a, hp, resume ? { resume: resume } : {}); if (r && r.keep) { btn.disabled = false; return; }
         if (o.onSaved) o.onSaved(a, r || {});
@@ -420,9 +437,14 @@ function cfMount(host, form, opt) {
   // A mark goes as soon as they start to fix it. An email is looked at when they leave the box, so the question comes while it is fresh.
   const fixing = e => { const el = e.target.closest && e.target.closest('.cf-field.cf-bad, .cf-field:has(.cf-ask)'); if (el && !e.target.closest('.cf-ask')) unmark(el); };
   const leaving = e => { const t = e.target; if (o.pick || steps || !t || t.type !== 'email' || !t.value.trim() || !t.checkValidity()) return; const el = t.closest('.cf-field'), fl = (form.fields || []).find(x => el && x.id === el.dataset.fid), v = t.value.trim(); if (!fl || okd[fl.id] === v) return; const q = cfAsk(fl, v); if (q) { okd[fl.id] = v; ask(el, fl, q); } };
-  // On a form that is all on one page there is no moving on, so their details are kept when they leave the email or phone box.
-  const keepEarly = e => { const t = e.target; if (o.pick || steps || !form.early || earlyDone || !t || !['email', 'tel'].includes(t.type) || !t.value.trim() || !t.checkValidity()) return; const f = t.closest('form.cf-form'); setTimeout(() => { if (earlyDone || busy || !f.isConnected || f.querySelector('.cf-ask')) return; earlyP = early(cfRead(f, form), (f.querySelector('[name="website_url"]') || {}).value || ''); }, 600); };
-  if (!o.pick) { root.addEventListener('click', answerAsk, true); root.addEventListener('input', fixing); root.addEventListener('focusout', leaving); root.addEventListener('focusout', keepEarly); }
+  // The first save on a form without steps comes when they leave the email or phone box. After that each answer is saved shortly after it is given.
+  let earlyT = 0; const hpOf = f => (f.querySelector('[name="website_url"]') || {}).value || '';
+  const keepPoint = e => { const t = e.target; if (steps || past || !form.early || !o.onSubmit || !t || !t.closest) return; const el = t.closest('.cf-field'); if (!el || el.dataset.fid !== point.id || !(t.type === 'radio' || t.type === 'checkbox' ? t.checked : String(t.value || '').trim()) || !t.checkValidity()) return; const f = t.closest('form.cf-form'); setTimeout(() => { if (past || busy || !f.isConnected || f.querySelector('.cf-ask')) return; past = true; early(cfRead(f, form), hpOf(f)); }, 600); };
+  const keepEarly = e => { const t = e.target; if (steps || resume || !earlyOn() || !t || !['email', 'tel'].includes(t.type) || !t.value.trim() || !t.checkValidity()) return; const f = t.closest('form.cf-form'); setTimeout(() => { if (busy || !f.isConnected || f.querySelector('.cf-ask')) return; early(cfRead(f, form), hpOf(f)); }, 600); };
+  const keepMore = e => { if (!resume || !earlyOn()) return; const f = e.target.closest && e.target.closest('form.cf-form'); if (!f) return; clearTimeout(earlyT); earlyT = setTimeout(() => { if (!busy && f.isConnected) early(cfRead(f, form), hpOf(f)); }, 500); };
+  const keepLast = () => { if (!resume || !earlyOn() || busy) return; const f = root.querySelector('form.cf-form'); if (!f) return; const a = cfRead(f, form), say = JSON.stringify(a); if (say === earlyWas && !earlyNext) return; earlyWas = say; earlyNext = null; try { Promise.resolve(o.onSubmit(a, hpOf(f), { part: true, resume: resume, leaving: true })).catch(() => { }); } catch (x) { /* they are gone */ } };
+  if (form.early && !o.pick && typeof window !== 'undefined') { root.addEventListener('change', keepMore); window.addEventListener('pagehide', keepLast); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') keepLast(); }); }
+  if (!o.pick) { root.addEventListener('click', answerAsk, true); root.addEventListener('input', fixing); root.addEventListener('focusout', leaving); root.addEventListener('focusout', keepEarly); if (point) root.addEventListener('focusout', keepPoint); }
   const flat = groups ? groups.reduce((n, g) => n + g.length, 0) : 0, before = i => groups.slice(0, i).reduce((n, g) => n + g.length, 0);
   const show = (f, n, k, backwards) => {
     pg = n; stp = k || 0; f.querySelectorAll('.cf-pg').forEach(el => { el.hidden = Number(el.dataset.pg) !== n; });
@@ -432,7 +454,7 @@ function cfMount(host, form, opt) {
       if (cur) { void cur.offsetWidth; cur.classList.add(backwards ? 'cf-in-b' : 'cf-in'); const first = cur.querySelector('.cf-input, input[type=radio], input[type=checkbox]'); if (first && first.focus) try { first.focus({ preventScroll: true }); } catch (x) { /* nothing to focus */ } if (!first && btn && cfStepMsg(groups[n][stp])) try { btn.focus({ preventScroll: true }); } catch (x) { /* Enter still works once they click */ } }
       btn.textContent = lastPg && stp >= groups[n].length - 1 ? btn.dataset.send : cfStepBtn(groups[n][stp]);
       const bar = top && top.querySelector('.cf-prog i'); if (bar) bar.style.width = Math.round(100 * (before(n) + stp) / Math.max(1, flat)) + '%';
-      if (top) top.classList.toggle('cf-started', before(n) + stp > 0); if (o.onDraw) o.onDraw(root); return;
+      if (top) top.classList.toggle('cf-started', before(n) + stp > 0); if (o.onDraw) o.onDraw(root); if (!o.pick && top && top.scrollIntoView && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: 'start' }); return;   // a long question before this one: start at the top again
     }
     btn.textContent = lastPg ? btn.dataset.send : 'Next'; if (top && top.scrollIntoView) top.scrollIntoView({ block: 'start' });
   };

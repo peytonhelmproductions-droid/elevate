@@ -7,7 +7,7 @@
   async function pub(method, url, body) {
     const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(j.error || 'That did not work. Try again.'), { status: r.status });
+    if (!r.ok) throw Object.assign(new Error(j.error || 'That did not work. Try again.'), { status: r.status, data: j });
     return j;
   }
   const fail = e => { content().innerHTML = `<div class="doc">${empty(e.status === 404 ? 'This link is not active' : 'Something went wrong', e.message)}</div>`; };
@@ -20,11 +20,20 @@
 
   // The logo's size and place are the portal's own choice (Customize, Client portal).
   function headCls() { const st = PAGE === 'portal' ? portalCfg().style || {} : {}; return (['lg', 'xl'].includes(st.logoSize) ? ' lg-' + st.logoSize : '') + (st.logoAlign === 'center' ? ' lg-center' : ''); }
+  /* The studio put a password on this page. Only the studio's own name and look are known here until it is typed. */
+  function lockScreen(front) {
+    S = { settings: Object.assign({ custom: {} }, front || { studio: { name: '' } }) }; document.title = S.settings.studio.name || 'Your page'; const pc = portalCfg();
+    content().innerHTML = `<div class="portal pw-page" style="${esc(portalVars(pc))}">${head()}<form class="card" data-form="portal.unlock"><h1>This page is private</h1><p class="muted">Type the password from ${esc(S.settings.studio.name || 'your studio')}. You only do this once on this device.</p><label class="field full"><span>Password</span><input name="password" id="pw-in" required maxlength="60" autocomplete="off" autocapitalize="off" spellcheck="false"></label><p class="small" id="pw-err" role="alert" style="color:var(--bad)"></p><button class="btn primary block">Open my page</button></form>${foot()}</div>`;
+    const i = document.getElementById('pw-in'); if (i) i.focus();
+  }
+  FORM['portal.unlock'] = async v => { try { await pub('POST', '/api/public/portal/' + encodeURIComponent(KEY) + '/unlock', { password: v.password }); location.reload(); } catch (e) { const x = document.getElementById('pw-err'); if (x) x.textContent = e.message; } };
   /* ---------- portal ---------- */
   if (PAGE === 'portal') {
     const base = '/api/public/portal/' + encodeURIComponent(KEY);
     PORTAL_FILES_BASE = base + '/files';
-    render = () => { const p = S.projects[0]; V.portalProject = p.id; document.title = coupleName(contactOf(p)) + ' · ' + S.settings.studio.name; const pc = portalCfg(), pbg = ppHex((pc.style || {}).bg); document.body.style.background = pbg || ''; content().innerHTML = `<div class="portal" style="${esc(portalVars(pc))}">${head()}${PD.doc ? portalDoc(p) : portalHome(p)}${foot()}</div>`; applyWords(content(), true); afterRender(); };
+    render = () => { const p = S.projects[0]; V.portalProject = p.id; document.title = coupleName(contactOf(p)) + ' · ' + S.settings.studio.name; const pc = portalCfg(), pbg = ppHex((pc.style || {}).bg); document.body.style.background = pbg || '';
+      const dz = PD.doc ? '' : pdzId(p); document.body.classList.toggle('pdz-on', !!dz); if (dz) { const at = document.getElementById('pdz'); if (at && at.dataset.k === dz) { pdzFill(p); return; } head(); content().innerHTML = pdzView(p) + foot(); return afterRender(); }
+      content().innerHTML = `<div class="portal" style="${esc(portalVars(pc))}">${head()}${PD.doc ? portalDoc(p) : portalHome(p)}${foot()}</div>`; applyWords(content(), true); afterRender(); };
     selectProposal = (pr, packageId, addonIds, o) => { OPS.push({ op: 'select', id: pr.id, packageId, addonIds, planId: (o || {}).planId || '' }); };
     acceptProposal = pr => { OPS.push({ op: 'accept', id: pr.id }); };
     signContract = (c, sig, o) => { OPS.push({ op: 'sign', id: c.id, at: sig.at || '', sig, fills: (o || {}).fills || {} }); };
@@ -42,6 +51,7 @@
     // A file for a "File upload" question goes to the studio's own server, onto this client's project.
     pfFile = fs => async (x, fl) => { const r = await fetch(`${base}/upload?send=${encodeURIComponent(fs.id)}&field=${encodeURIComponent(fl.id)}&name=${encodeURIComponent(x.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: x }), j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That file did not go through. Try again.'); return j; };
     ddLoad = async (kind, id, slug) => (await pub('GET', `${base}/page/${kind}/${encodeURIComponent(id)}${slug ? '?p=' + encodeURIComponent(slug) : ''}`)).html;
+    pdzLoad = async () => (await pub('GET', `${base}/page/portal/home`)).html;
     const openDoc = ACT['portal.doc'];
     // Recording that a document was opened must never redraw the page: the client may already be typing.
     ACT['portal.doc'] = d => { pub('POST', base + '/ops', { ops: [{ op: 'viewed', kind: d.kind, id: d.id }] }).catch(() => { }); openDoc(d); };
@@ -63,7 +73,7 @@
     (async () => {
       try {
         const qs = new URLSearchParams(location.search), back = qs.get('paid') ? { session: qs.get('paid') } : qs.get('pp') && qs.get('token') ? { paypal: qs.get('token') } : qs.get('sq') ? { square: qs.get('sq') } : null;
-        if (back) { try { const r = await pub('POST', base + '/confirm', back); S = r.state; const ok = r.result === 'paid' || r.result === 'already' || r.result === 'tip'; toast(r.result === 'tip' ? 'Tip received. Thank you!' : ok ? 'Payment received. Thank you!' : 'We could not confirm that payment yet. The studio will follow up.', ok ? '' : 'bad'); } catch (e) { toast(e.message, 'bad'); } history.replaceState(null, '', location.pathname); }
+        if (back) { try { const r = await pub('POST', base + '/confirm', back); S = r.state; const ok = r.result === 'paid' || r.result === 'already' || r.result === 'tip'; toast(r.result === 'tip' ? 'Tip received. Thank you!' : ok ? 'Payment received. Thank you!' : 'We could not confirm that payment yet. The studio will follow up.', ok ? '' : 'bad'); } catch (e) { if (e.status !== 401) toast(e.message, 'bad'); } history.replaceState(null, '', location.pathname); }
         if (!S.projects || !S.projects.length) S = (await pub('GET', base)).state;
         // Back from paying for a final proposal: straight to its thank-you page.
         if (back) { const q = S.proposals.find(x => x.final && x.status === 'accepted' && (finalInv(x) || { schedule: [] }).schedule.some(y => y.paidAt)); if (q && finalInv(q).schedule.filter(y => y.paidAt).length === 1) { PD.doc = { kind: 'proposal', id: q.id }; PD.step = 4; } }
@@ -74,7 +84,7 @@
         render();
         // Files the studio shared with this client arrive after the page is up.
         pub('GET', base + '/files').then(r => { if (r.files && r.files.length) { PORTAL_FILES.splice(0, PORTAL_FILES.length, ...r.files); render(); } }).catch(() => { });
-      } catch (e) { fail(e); }
+      } catch (e) { if (e.status === 401 && e.data && e.data.locked) lockScreen(e.data.front); else fail(e); }
     })();
   }
 
@@ -89,15 +99,19 @@
     const KEEP = /^(utm_source|utm_medium|utm_campaign|utm_content|utm_term|fbclid|gclid|msclkid|ttclid)$/;
     qs.forEach((v, k) => { if (KEEP.test(k) && v) BK.track[k] = String(v).slice(0, 500); });
     let WEB = navigator.globalPrivacyControl ? { gpc: 1 } : { url: location.href.split('#')[0].slice(0, 500), clk: qs.get('fbclid') ? Date.now() : 0 };   // what the website around this page knows about the ad click (embed.js)
-    window.addEventListener('message', e => { if (e.source === window.parent && e.data && e.data.crmWeb && typeof e.data.crmWeb === 'object') WEB = e.data.crmWeb; });
+    window.addEventListener('message', e => { if (e.source !== window.parent || !e.data) return; if (e.data.crmWeb && typeof e.data.crmWeb === 'object') WEB = e.data.crmWeb;
+      // A form loads this calendar ahead of time, before it knows who is filling it in, and says so once it is shown.
+      const w = e.data.crmBookWho; if (w && typeof w === 'object') { BK.pre = { name: String(w.name || '').slice(0, 120), email: String(w.email || '').slice(0, 200) }; sized(); if (Date.now() - loadedAt > 45000) fresh(); } });
     if (qs.get('_page')) BK.track.page_url = qs.get('_page').slice(0, 300); if (qs.get('_ref')) BK.track.referrer = qs.get('_ref').slice(0, 300);
     const hs = new URLSearchParams(location.hash.slice(1));   // a form's calendar step passes these after the #, which is never sent to a server
     BK.pre = { name: (qs.get('name') || hs.get('name') || '').slice(0, 120), email: (qs.get('email') || hs.get('email') || '').slice(0, 200) };
     if (EMBED) document.body.classList.add('embed');
-    let mine = null, picking = false;
+    let mine = null, picking = false, loadedAt = Date.now(); const fresh = () => pub('GET', api).then(r => { loadedAt = Date.now(); if (OPS.length || BK.busy || BK.done || BK.form) return; S = r.state; render(); }).catch(() => { });
     const tell = msg => { if (EMBED && window.parent !== window) try { window.parent.postMessage(msg, '*'); } catch (e) { /* not inside a frame */ } };
-    const sized = () => tell({ crmBookHeight: Math.ceil(document.documentElement.scrollHeight) });
-    const reset = () => { const t = TYPE && S.settings.sessionTypes.find(x => x.slug === TYPE); Object.assign(BK, { type: mine ? mine.typeId : t ? t.id : null, only: !!(t || mine), date: null, month: '', pid: '', move: null, done: null }); };
+    // How tall what is showing is. The document itself is never shorter than the frame it is in, so asking it would keep the tallest step's height for good.
+    const sized = () => { const c = content(); tell({ crmBookHeight: Math.ceil(c ? c.getBoundingClientRect().bottom + window.pageYOffset : document.documentElement.scrollHeight) + 2 }); };
+    bkMoved = y => { if (y == null) tell({ crmBookStep: 1 }); sized(); if (y >= 0) tell({ crmBookAt: y }); };   // y: how far down the times of a day opened
+    const reset = () => { const t = TYPE && S.settings.sessionTypes.find(x => x.slug === TYPE); Object.assign(BK, { type: mine ? mine.typeId : t ? t.id : null, only: !!(t || mine), date: null, month: '', pid: '', move: null, done: null, pick: null, form: false }); };
     const mineBody = () => {
       const w = whenSay(mine.start, bkTz(), mine.location), when = w.main + (w.alt ? ` (${w.alt} for ${S.settings.studio.name})` : '');
       if (mine.status !== 'confirmed') return `<h1>This booking was cancelled</h1><p class="muted" style="margin:8px 0 14px">${esc(mine.title)}, ${esc(when)}.</p><a class="btn primary" href="/book/${encodeURIComponent(KEY)}">Book a new time</a>`;
@@ -107,10 +121,11 @@
     render = () => {
       document.title = 'Book with ' + S.settings.studio.name;
       const body = S.missing ? empty('This link is not active', 'Ask the studio for a new link.') : BK.done ? `<h1>${BK.done.moved ? 'Your booking was moved' : 'You are booked'}</h1><div style="margin-top:12px">${bookedBody().replace(/<button[^>]*data-act="modal.close"[^>]*>[^<]*<\/button>/, '')}</div><p class="small muted" style="margin-top:10px">${(S.settings.email || {}).on ? 'A confirmation is on its way to your email.' : 'Add it to your calendar now, so you have it.'}</p>` : mine ? mineBody() : `<h1>Book a time</h1><div style="margin-top:12px">${bookingBody()}</div>`;
+      const chosen = bookLook(bkTypeNow()); if (chosen.bg || chosen.card) tell({ crmBookLook: { bg: chosen.bg || chosen.card, text: chosen.text || bkInk(chosen.bg || chosen.card) } }); if (!EMBED) document.body.style.background = chosen.bg || '';
       content().innerHTML = bookFrame((S.settings.studio || {}).book || {}, { embed: EMBED, plain: !(S.missing || BK.done || mine), body: S.missing || BK.done || mine ? body : bookingBody(), head: head(), foot: foot() }, document.body); sized();
     };
     openBooking = () => { if (!OPS.length) render(); };   // while a booking is on its way to the server, wait for the answer before showing it
-    ACT['bk.pick'] = () => { picking = true; Object.assign(BK, { type: mine.typeId, only: true, move: mine.id, date: null, month: '', done: null }); render(); };
+    ACT['bk.pick'] = () => { picking = true; Object.assign(BK, { type: mine.typeId, only: true, move: mine.id, date: null, month: '', done: null, pick: null, form: false }); render(); };
     ACT['bk.keep'] = () => { picking = false; BK.move = null; render(); };
     ACT['bk.cancelAsk'] = () => openModal('Cancel this booking?', `<p>Your time will be given up. You can book a new one any time.</p><div class="modal-foot"><button class="btn" data-act="modal.close">Keep my booking</button><button class="btn danger" data-act="bk.cancel">Cancel my booking</button></div>`, { noFocus: true });
     ACT['bk.cancel'] = async () => { closeModal(); try { const r = await pub('POST', url, { change: CHANGE, action: 'cancel' }); S = r.state; mine = S.mine || mine; if (r.error) toast(r.error, 'bad'); else toast('Your booking is cancelled'); } catch (e) { toast(e.message, 'bad'); } render(); };
@@ -118,15 +133,15 @@
     moveAppt = (a, date, slot) => { const t = S.settings.sessionTypes.find(x => x.id === a.typeId); OPS.push({ change: CHANGE, action: 'move', date, slot, tz: bkTz() }); return Object.assign(a, { start: `${date}T${hmStr(slot)}`, end: `${date}T${hmStr(slot + (t ? t.duration : 30))}` }); };
     commit = async () => {
       const op = OPS.pop(); OPS.length = 0; if (!op) return render(); if (BK.busy) return;   // a second tap while the first is on its way does nothing
-      const done = BK.done; BK.done = null; BK.busy = true; closeModal();
+      const done = BK.done; BK.done = null; BK.busy = true; closeModal(); { const b = document.querySelector('.bk-send'); if (b) { b.disabled = true; b.textContent = 'One moment…'; } }
       try {
         const r = await pub('POST', url, op); S = r.state; if (S.mine) mine = S.mine;
-        if (r.error) { toast(r.error, 'bad'); BK.slot = null; if (BK.date && op.date === BK.date) { const t = S.settings.sessionTypes.find(x => x.id === BK.type); if (!t || !slotsFor(t, BK.date, BK.move).length) BK.date = null; } }
+        if (r.error) { toast(r.error, 'bad'); const t = S.settings.sessionTypes.find(x => x.id === BK.type), l = t && BK.date ? bkOpen(t).get(BK.date) : null; if (!l || !l.some(x => x.ds === op.date && x.m === op.slot)) { BK.pick = null; BK.form = false; } else BK.form = true; if (!l) BK.date = null; }
         else { clearBad(); BK.cal = r.cal || ''; BK.done = done; picking = false; BK.move = null; tell({ crmBooked: true }); const go = done && done.type && /^https?:\/\//i.test(done.type.redirect || '') ? done.type.redirect : ''; if (go) { BK.busy = false; render(); return setTimeout(() => { if (EMBED) tell({ crmBookRedirect: go }); else location.href = go; }, 900); } }
       } catch (e) { toast(e.message, 'bad'); }
       BK.busy = false; render();
     };
     window.addEventListener('resize', sized);
-    pub('GET', api).then(r => { S = r.state; mine = S.mine || null; reset(); render(); }).catch(fail);
+    pub('GET', api).then(r => { S = r.state; loadedAt = Date.now(); mine = S.mine || null; reset(); render(); }).catch(fail);
   }
 })();

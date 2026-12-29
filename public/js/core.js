@@ -97,6 +97,8 @@ function myFontsOn() { if (typeof document === 'undefined') return; const css = 
 const clientLook = () => { const st = (S.settings && S.settings.studio) || {}; return st.clientLook || st.look || ''; };
 // The portal's design: the studio's own, with anything set for this one client laid over it.
 function portalCfg(p) {
+  // A page with a design of its own: the steps around it (signing, paying) wear that design's colors and fonts.
+  const dz = p && typeof portalDesign === 'function' ? portalDesign(p) : null; if (dz) { const k = docStyle(dz), b0 = (S.settings.custom || {}).portal || {}; return Object.assign({}, b0, { style: { bg: k.bg, card: k.card, ink: k.ink, accent: k.accent, headFont: k.headFont, bodyFont: k.bodyFont, radius: k.radius } }); }
   const base = (S.settings.custom || {}).portal || (S.settings.studio || {}).portal || {}, o = p && p.portalLook; if (!o) return base; const out = Object.assign({}, base);
   ['cover', 'src', 'kicker', 'title', 'note'].forEach(k => { if (o[k]) out[k] = o[k]; }); const st = {}; Object.keys(o.style || {}).forEach(k => { if (o.style[k] !== '' && o.style[k] != null) st[k] = o.style[k]; }); out.style = Object.assign({}, base.style, st); return out;
 }
@@ -194,11 +196,11 @@ const csvCell = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' 
 const toCSV = rows => rows.map(r => r.map(csvCell).join(',')).join('\n');
 
 /* ---------- state ---------- */
-const KEYS = ['settings', 'contacts', 'projects', 'invoices', 'contracts', 'proposals', 'forms', 'formSends', 'emailTpls', 'contractTpls', 'planTpls', 'packages', 'addons', 'workflows', 'runs', 'tasks', 'messages', 'appts', 'expenses', 'time', 'texts', 'hub', 'subscribers', 'campaigns', 'agreements', 'orders', 'autolog'];
+const KEYS = ['settings', 'contacts', 'projects', 'invoices', 'contracts', 'proposals', 'forms', 'formSends', 'emailTpls', 'contractTpls', 'planTpls', 'packages', 'addons', 'workflows', 'runs', 'tasks', 'messages', 'appts', 'expenses', 'time', 'texts', 'hub', 'subscribers', 'campaigns', 'agreements', 'orders', 'autolog', 'igPeople'];
 let S = {};
 /* True when this code runs in the hosted app (a real server keeps the data and runs automations). */
 const HOSTED = typeof window !== 'undefined' && !!window.__HOSTED__;
-const V = { route: 'dashboard', id: null, tab: 'overview', mode: 'studio', portalProject: null, pipeView: 'board', calMonth: null, f: {}, lf: { show: 'leads', q: '', stage: '', src: '', sort: 'created', dir: -1, more: {}, n: 100, view: '' } };
+const V = { route: 'dashboard', id: null, tab: 'overview', mode: 'studio', portalProject: null, pipeView: 'board', calMonth: null, f: {}, lf: { show: 'all', q: '', stage: '', src: '', sort: 'created', dir: -1, more: {}, n: 100, view: '' } };
 
 /* ---------- saving one record at a time ----------
    Two copies of the data can change at once: this browser and the server (another person, a client signing, an automation).
@@ -306,7 +308,7 @@ const activeProjects = () => S.projects.filter(p => p.status === 'active');
 const CAP = { db: null, user: null, sample: null, downloads: null, mcp: null, uid: null, storage: 'memory', col: null };
 const LS_KEY = 'studio-crm-v1';
 /* Shown at the bottom of the side rail. Set url to an https:// address to make it a link, or clear text to hide it. */
-const ELEVATE_URL = 'https://peytonbh716.github.io/elevate-studio/';   // where "Made with Elevate" on client pages points
+const ELEVATE_URL = 'https://elevatecrm.co/';   // where "Made with Elevate" on client pages points
 const CREDIT = { text: '', url: '' };   // a line under the menu and each page; empty shows nothing
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej({ code: 'timeout' }), ms))]);
 async function initCaps() {
@@ -376,6 +378,9 @@ function zMs(local, tz) {   // the exact moment a wall-clock time stands for in 
   const [y, m, d, h, mi] = String(local).match(/\d+/g).map(Number), guess = Date.UTC(y, m - 1, d, h || 0, mi || 0), f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
   const off = ms => { const p = {}; f.formatToParts(ms).forEach(x => { p[x.type] = Number(x.value); }); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - ms; }; return guess - off(guess - off(guess));
 }
+// The other way round: a moment as the wall-clock time in that zone, "2026-12-29T10:00".
+const zFmt = {}; function zAt(ms, tz) { const f = zFmt[tz] || (zFmt[tz] = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })), p = {}; f.formatToParts(ms).forEach(x => { p[x.type] = x.value; }); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; }
+const zMove = (local, from, to) => zAt(zMs(local, from), to);
 const zUtc = (local, tz) => { const s = zMs(local, tz), p = n => String(n).padStart(2, '0'), r = Math.floor(s / 864e5), z = r + 719468, era = Math.floor(z / 146097), doe = z - era * 146097, yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365), doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100)), mp = Math.floor((5 * doy + 2) / 153), day = doy - Math.floor((153 * mp + 2) / 5) + 1, mo = mp < 10 ? mp + 3 : mp - 9, yr = yoe + era * 400 + (mo <= 2 ? 1 : 0), t = Math.floor((s - r * 864e5) / 6e4); return `${yr}${p(mo)}${p(day)}T${p(Math.floor(t / 60))}${p(t % 60)}00Z`; };
 function zSay(local, from, to) {   // that moment as someone in the zone `to` would say it
   const ms = zMs(local, from), f = o => new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: to }, o)); let zone = '';
