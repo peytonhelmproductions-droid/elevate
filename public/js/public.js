@@ -49,7 +49,7 @@
       render();
     };
     // A file for a "File upload" question goes to the studio's own server, onto this client's project.
-    pfFile = fs => async (x, fl) => { const r = await fetch(`${base}/upload?send=${encodeURIComponent(fs.id)}&field=${encodeURIComponent(fl.id)}&name=${encodeURIComponent(x.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: x }), j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That file did not go through. Try again.'); return j; };
+    pfFile = fs => (x, fl, say) => cfSendFile('/api/public/form/x', async () => { const r = await fetch(`${base}/file`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ send: fs.id, field: fl.id, name: x.name, size: x.size }) }), j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That file did not go through. Try again.'); return j; }, x, say);
     ddLoad = async (kind, id, slug) => (await pub('GET', `${base}/page/${kind}/${encodeURIComponent(id)}${slug ? '?p=' + encodeURIComponent(slug) : ''}`)).html;
     pdzLoad = async () => (await pub('GET', `${base}/page/portal/home`)).html;
     const openDoc = ACT['portal.doc'];
@@ -69,11 +69,15 @@
     };
     ACT['portal.tip'] = (d, el) => tipGo(d.amt, el);
     FORM['portal.tipOwn'] = v => tipGo(v.amt);
+    ACT['portal.card'] = async (d, el) => {
+      const box = document.getElementById('card-ok'); if (box && !box.checked) { box.focus(); return toast('Tick the box first.', 'bad'); }
+      el.disabled = true; el.innerHTML = '<span class="spin"></span> Opening Stripe'; try { const r = await pub('POST', base + '/card', { agree: true }); location.href = r.url; } catch (e) { toast(e.message, 'bad'); render(); }
+    };
     ACT['portal.autopayOff'] = () => { OPS.push({ op: 'autopayOff' }); toast('Automatic payments are off'); commit(); };
     (async () => {
       try {
         const qs = new URLSearchParams(location.search), back = qs.get('paid') ? { session: qs.get('paid') } : qs.get('pp') && qs.get('token') ? { paypal: qs.get('token') } : qs.get('sq') ? { square: qs.get('sq') } : null;
-        if (back) { try { const r = await pub('POST', base + '/confirm', back); S = r.state; const ok = r.result === 'paid' || r.result === 'already' || r.result === 'tip'; toast(r.result === 'tip' ? 'Tip received. Thank you!' : ok ? 'Payment received. Thank you!' : 'We could not confirm that payment yet. The studio will follow up.', ok ? '' : 'bad'); } catch (e) { if (e.status !== 401) toast(e.message, 'bad'); } history.replaceState(null, '', location.pathname); }
+        if (back) { try { const r = await pub('POST', base + '/confirm', back); S = r.state; const ok = r.result === 'paid' || r.result === 'already' || r.result === 'tip' || r.result === 'card'; toast(r.result === 'card' ? 'Your card is saved. Nothing was charged.' : r.result === 'tip' ? 'Tip received. Thank you!' : ok ? 'Payment received. Thank you!' : 'We could not confirm that payment yet. The studio will follow up.', ok ? '' : 'bad'); } catch (e) { if (e.status !== 401) toast(e.message, 'bad'); } history.replaceState(null, '', location.pathname); }
         if (!S.projects || !S.projects.length) S = (await pub('GET', base)).state;
         // Back from paying for a final proposal: straight to its thank-you page.
         if (back) { const q = S.proposals.find(x => x.final && x.status === 'accepted' && (finalInv(x) || { schedule: [] }).schedule.some(y => y.paidAt)); if (q && finalInv(q).schedule.filter(y => y.paidAt).length === 1) { PD.doc = { kind: 'proposal', id: q.id }; PD.step = 4; } }

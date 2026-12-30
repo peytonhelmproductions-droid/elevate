@@ -1,4 +1,6 @@
-# Instructions for Claude
+# Instructions for the AI helping with this folder
+
+This applies to any assistant: Claude, Codex or another.
 
 This folder is a complete CRM for a wedding photographer or videographer. The person you are helping is probably
 not technical. Use plain words, do one step at a time, and tell them what you are about to do before you do it.
@@ -167,6 +169,9 @@ that way.
 | The file browser and uploader for team files | `public/js/teamfiles.js` (screens), `src/teamfiles.js` (server) |
 | What a team member sees | `public/js/crew.js` (with a login), `public/js/job.js` (by link), `public/js/jobface.js` (one job) |
 | Sales room (in person sales) | `public/js/ips.js` |
+| Files sent with a form (public forms and client questionnaires) | `cfSendFile` in `public/js/forms.js`, "files sent with a form" in `src/worker.js`. Never trust the file names in the answers: only `formFilesOf` says what arrived |
+| Looking around with made-up clients, the "follow one client" walk and first-visit tips | `public/js/tour.js`, sample people in `public/js/seed.js` |
+| Moving from another CRM (guides, several files at once, Finish your switch, pasted templates) and the "What do you want Elevate for?" screen | `public/js/switch.js`, on top of `public/js/import.js` |
 | Notes on a project, opening files, the offline copy | `public/js/notes.js`, `src/notes.js`, `public/sw.js` |
 | Calls: the library, recording, transcripts, sharing, Grain and Google Meet | `public/js/calls.js`, `public/js/call-page.js`, `public/js/rec-worklet.js`, `src/calls.js` |
 | Gmail: sending (SMTP) and reading replies (IMAP) | `src/mail.js` |
@@ -1244,9 +1249,9 @@ user to look for one first. `/api/secrets` reads a pasted calendar once and refu
 
 - A questionnaire in the portal is drawn by `cfMount` in a box of its own (`pfMount` in `public/js/portal.js`): the form's design, pages and custom CSS
   show, its custom code never runs there. The box is kept when the page redraws, so typed answers stay.
-- **File upload** questions (`type: 'file'`) work only where `cfMount` is given `onFile`, which is the client portal. Everywhere else they are left out.
-  The file goes to `/api/public/portal/:token/upload`: the link must be that client's, the questionnaire still open (`fileAsk`), the first bytes must
-  match a PDF, photo or Word file, 10 MB at most, 40 files on a project. Kept like every other file and never shown as a page. The answer holds names, split by ` | `.
+- **File upload** questions (`type: 'file'`) work on every form since 3.23.0: a form on a website, a share link and the client portal. Any kind of file, several at once,
+  up to the question's own limit (`maxMB`, 0 is any size). Above 10 MB needs Cloudflare file storage (R2); without it 10 MB is the most and the form says so.
+  Files go up in pieces to `/api/public/form/:token/file` or `/api/public/portal/:token/file`, and are kept when the form is sent (`formFilesKeep`).
 - `cfText` turns web addresses in the studio's own text into links. Never use it on what a client typed.
 - A page opened from a form on `/f/` stays inside that page's locked box, so a site with a sign-in may not work from there. In the portal it does.
 - **Finished** starts at the stage with the id `done` (`pjFin`), and everything after it (Archived) is finished too.
@@ -1471,3 +1476,21 @@ someone may have the payment page open.
 - A link with `data-act` does not open by itself. Draw a link that leaves Elevate with `outTo()`, which marks it `data-out`.
 - `render()` keeps the sideways scroll of `SIDEWAYS` boxes when the same page is drawn again. A new box that scrolls sideways goes in that list.
 - "Made with Elevate" on client pages points to elevatecrm.co (`ELEVATE_URL`, and vendor.js).
+
+## Clients who came from another CRM
+
+A client someone brings over must never get an email, a bill, a late fee, a charge or a second contract because of the move.
+
+- `p.noAuto` keeps imported people quiet. `p.away = { in, at, unsure }` means they still pay in the old CRM: the invoices an import made for them cannot be paid here, charged, reminded about or called overdue (`awayInv` in engine.js, `payable` and `autopayDue` in ctx-extra.js). Anything new that emails, bills or chases a client has to ask `awayInv(p, inv)` first.
+- `p.signedIn = { in, at }` means they signed their contract there. `p.told` means a file said what the whole price is. Without it Elevate asks the owner and never shows them as paid in full.
+- Only the owner moves someone (`sw2.move`), after saying they turned the old payments off.
+
+## 3.24.0
+
+- **A card saved with nothing paid.** `p.cardAsk` (the studio asked) shows `cardBox` on the invoice in the client's portal; `POST /api/public/portal/:token/card`
+  opens Stripe Checkout in setup mode; `settleCard` (worker.js) stores the card and calls `cardSaved` (ctx-extra.js). Payments due on or before that day get `apSkip`, so "nothing is
+  charged today" is always true. One checkout counts once (`paid_sessions`). `cardParts`, `cardLater` and `cardLink` are in engine.js, the studio's side (`cardRow`, `card.ask`) in views-b.js.
+  Clients whose invoice is still paid in an old CRM (`awayInv`) can never be asked. A client can change a card in use from the same box.
+- **Any AI, not one.** Buttons never name an assistant until the owner has picked one (`settings.meta.ai`, `aiName`, `aiOpen`, `aiPick` in ui.js) or only one is connected.
+  Each assistant has its own row under Integrations (`CN_AI` in connections.js). What an assistant does is logged under its own name (`a.app` in `mcpCall`). New words on a screen say "your AI".
+  The step type is still stored as `claude`, and the tool is still `list_jobs_for_claude`, so saved workflows and connected assistants keep working.

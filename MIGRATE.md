@@ -1,6 +1,6 @@
 # Moving from HoneyBook, Dubsado or another CRM
 
-This file is for Claude (or any assistant) helping a studio owner move into this CRM. The owner is usually not technical.
+This file is for any AI helping a studio owner move into this CRM. The owner is usually not technical.
 Use plain words, say what you are about to do, and go one step at a time.
 
 ## The short version
@@ -15,7 +15,7 @@ Use plain words, say what you are about to do, and go one step at a time.
    - Anything else: export clients or projects as a CSV file.
 2. **A migration file for what spreadsheets leave out.** Payments per project, email templates, contract templates and
    packages. You write this file (format below) and the owner imports it the same way, choosing
-   "A migration file from Claude".
+   "A file your AI made".
 3. **Contracts and other files** are downloaded from the old CRM and uploaded on each project under
    Documents and payments, Files.
 4. **Workflows and forms** are rebuilt by hand in this CRM (Tools, Workflows and Tools, Forms). Offer to help.
@@ -143,3 +143,11 @@ Lead Owner comes across as a name, and `activityTypes` (id to name and field lab
 Walk the owner through: a spot check of five projects against the old CRM, uploading signed contracts for upcoming
 weddings, rebuilding their inquiry form (Tools, Forms) and pointing their website at it, then turning automation on for
 active projects.
+
+## Keeping clients safe during the move
+
+- Prefer the import file over adding people one at a time. If you add someone with `create_lead`, set `already_known` to true, or they get the first reply a new inquiry gets.
+- Give each project its `total`. Without it Elevate cannot know what is still owed, and asks the owner.
+- Booked clients who still owe money go on paying in the old CRM until the owner moves them in Elevate (Finish your switch). Do not send them payment links before that.
+- They already signed their contracts. Do not send contracts again.
+
