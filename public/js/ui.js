@@ -136,7 +136,7 @@ function formVals(f) {
 /* A win: a lead just became a client. The best moment in the owner's week gets more than a grey toast: the stage, the name and
    the amount, which counts up, and the card on the board lights for a moment. With reduced motion it simply appears. */
 function win(p, label, amount) {
-  if (typeof document === 'undefined') return; const amt = Math.round(amount || projMoney(p).total || p.estValue || 0), calm = window.matchMedia && matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if (typeof document === 'undefined') return; const amt = Math.round(amount || projMoney(p).count || p.estValue || 0), calm = window.matchMedia && matchMedia('(prefers-reduced-motion:reduce)').matches;
   const t = document.createElement('div'); t.className = 'win'; t.setAttribute('role', 'status');
   const k = document.createElement('span'); k.className = 'win-k'; k.textContent = label || stage(p.stage).name; const n = document.createElement('b'); n.className = 'win-n'; n.textContent = coupleName(contactOf(p)); t.append(k, n);
   if (amt > 0) { const v = document.createElement('span'); v.className = 'win-v'; v.textContent = money(calm ? amt : 0); t.appendChild(v);
@@ -147,14 +147,31 @@ function win(p, label, amount) {
 // An old "that did not work" must not sit beside good news: anything that works clears it.
 const clearBad = () => document.querySelectorAll('#toasts .toast.bad').forEach(x => x.remove());
 function toast(text, tone = '') { clearBad(); const t = document.createElement('div'); t.className = 'toast ' + tone; t.textContent = text; t.setAttribute('role', 'status'); $('#toasts').appendChild(t); setTimeout(() => t.remove(), tone === 'bad' ? 7000 : 3200); }
+/* Leaving a window by accident. LEAVE_W.typed: something was typed that is not saved. LEAVE_W.down and LEAVE_W.up: where the mouse was pressed and let go, so
+   highlighting text and letting go outside the window is never taken for a click outside it. */
+const LEAVE_W = { typed: false, title: '', saving: false, down: null, up: null };
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', e => { LEAVE_W.down = e.target; LEAVE_W.up = null; }, true); document.addEventListener('pointerup', e => { LEAVE_W.up = e.target; }, true);
+  document.addEventListener('input', e => { const t = e.target; if (t && t.closest && t.closest('#modal-root form') && (t.isContentEditable || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.name && !/^(checkbox|radio|range|color|file|search|hidden)$/.test(t.type)))) LEAVE_W.typed = true; }, true);
+}
+// A click outside, Escape and the Back button come here. The Close button and a finished save use closeModal. True when the window closed.
+function modalLeave() {
+  const r = $('#modal-root'); if (!r || !r.classList.contains('open')) return true; if (document.getElementById('modal-ask')) { ACT['modal.keep'](); return false; }
+  if (!LEAVE_W.typed || (typeof drHolds === 'function' && drHolds())) { closeModal(); return true; }
+  LEAVE_W.at = document.activeElement; const a = document.createElement('div'); a.id = 'modal-ask'; a.setAttribute('role', 'alertdialog'); a.setAttribute('aria-modal', 'true'); a.setAttribute('aria-labelledby', 'modal-ask-t');
+  a.innerHTML = '<div class="ask-box"><h3 id="modal-ask-t">Keep editing?</h3><p>What you typed here is not saved.</p><div class="row"><button type="button" class="btn" data-act="modal.drop">Discard</button><button type="button" class="btn primary" data-act="modal.keep">Keep editing</button></div></div>';
+  r.appendChild(a); a.querySelector('.primary').focus({ preventScroll: true }); return false;
+}
+ACT['modal.keep'] = () => { const a = document.getElementById('modal-ask'); if (a) a.remove(); if (LEAVE_W.at && LEAVE_W.at.isConnected) try { LEAVE_W.at.focus({ preventScroll: true }); } catch (e) { /* it can be pressed */ } };
+ACT['modal.drop'] = () => { LEAVE_W.typed = false; closeModal(); };
 function openModal(title, body, o = {}) {
-  const r = $('#modal-root'), fresh = !r.classList.contains('open');   // a window eases in when it opens, not each time it redraws
+  const r = $('#modal-root'), fresh = !r.classList.contains('open'); if (fresh || LEAVE_W.saving || LEAVE_W.title !== title) LEAVE_W.typed = false; LEAVE_W.title = title;   // a window eases in when it opens, not each time it redraws
   r.innerHTML = `<div class="modal ${o.wide ? 'wide' : ''}${fresh ? ' fresh' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-head"><h2>${esc(title)}</h2><button class="btn ghost sm" data-act="modal.close">Close</button></div><div class="modal-body">${body}</div></div>`;
   r.classList.add('open'); r.scrollTop = 0; if (fresh) backGuard();
   if (typeof applyWords === 'function') applyWords(r);
   const f = r.querySelector('input:not([type=hidden]):not([type=checkbox]),textarea,select'); if (f && !o.noFocus) try { f.focus({ preventScroll: true }); } catch (e) { }
 }
-function closeModal() { const r = $('#modal-root'); r.classList.remove('open'); r.innerHTML = ''; }
+function closeModal() { const r = $('#modal-root'); r.classList.remove('open'); r.innerHTML = ''; LEAVE_W.typed = false; }
 ACT['modal.close'] = closeModal;
 /* The Back button closes an open window before it leaves the page, the way an app on a phone does. Opening a window adds one step to the
    browser's history (marked, same address); Back takes that step and the window closes. Closed another way, the spare step is skipped. */
@@ -162,7 +179,7 @@ const BG = { on: !!(history.state && history.state.win), hash: location.hash };
 function backGuard() { try { if (!(history.state && history.state.win)) history.pushState({ win: 1 }, '', location.href); BG.on = true; BG.hash = location.hash; } catch (e) { /* Back works as before */ } }
 window.addEventListener('popstate', () => {
   const on = !!(history.state && history.state.win), was = BG.on, same = location.hash === BG.hash; BG.on = on; BG.hash = location.hash; if (!was || on || !same) return;
-  if ($('#modal-root') && $('#modal-root').classList.contains('open')) closeModal(); else history.back();
+  if ($('#modal-root') && $('#modal-root').classList.contains('open')) { if (!modalLeave()) backGuard(); } else history.back();
 });
 /* A small "More" menu for the things a page needs now and then. Each row is a button or a line: [label, act, data as text, what it does]. */
 const moreMenu = (id, rows, label = 'More') => { const l = rows.filter(Boolean); return l.length ? `<details class="mnu" id="${id}"><summary class="btn">${esc(label)}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="mnu-list">${l.map(([t, act, data, say, bid]) => `<button type="button" data-act="${act}" ${data || ''}${bid ? ` id="${bid}"` : ''}><span>${esc(t)}</span>${say ? `<small>${esc(say)}</small>` : ''}</button>`).join('')}</div></details>` : ''; };
@@ -193,10 +210,42 @@ function parseHash() {
 }
 // A page outside this person's role (a role the owner made in Settings, Team) opens Home instead.
 const roleStops = to => typeof roleBlocks === 'function' && (to === 'store' ? roleBlocks('money') : roleBlocks(sectionOf(to.startsWith('project-') ? 'project' : /^call-/.test(to) ? 'call' : to.replace(/^teamfiles-.*/, 'teamfiles'))[0]));
+/* ---------- back to where you were ----------
+   A lead's page and a call's page can be opened from anywhere, so their back link goes to the page they were opened from, at the spot it was
+   scrolled to. WAY.from: page -> the page it was opened from. WAY.pos: page -> how far it was scrolled. Page names only; this tab only. */
+const WAY = { from: {}, pos: {} };
+try { const w = JSON.parse(sessionStorage.getItem('way') || 'null'); if (w && w.from && w.pos) Object.assign(WAY, { from: w.from, pos: w.pos }); } catch (e) { /* private window */ }
+const hereIs = () => (V.id && ['project', 'call', 'teamfiles'].includes(V.route) ? V.route + '-' + V.id : V.route);
+const wayPage = to => /^(project|call)-/.test(to);
+// Called just before the page changes. `o.keep`: going back, or closing an editor, so where the next page was opened from stays as it was.
+function wayLeave(to, o = {}) {
+  const at = hereIs(), c = $('#content'); if (!V.route || at === to) return;
+  if (c) WAY.pos[at] = { top: c.scrollTop, wide: wideKeep(c) };
+  if (wayPage(to) && !o.keep) {
+    let from = at; const cf = V.cameFrom && V.cameFrom.to;
+    if (o.walk) from = WAY.from[at];   // Previous and Next: still the same list
+    else if (['proposal-edit', 'form-edit', 'client-view'].includes(at) && cf === to) from = null;   // an editor opened from this very page
+    else if (at === 'proposal-edit') from = cf || null;
+    for (let x = from, n = 0; x && n < 50; x = WAY.from[x], n++) if (x === to) from = null;   // already on the way here: no going round in circles
+    if (from) WAY.from[to] = from;
+  }
+  try { sessionStorage.setItem('way', JSON.stringify(WAY)); } catch (e) { /* works until the page is reloaded */ }
+}
+function wayScroll(to) { const p = WAY.pos[to], c = $('#content'); if (!p || !c) return; wideBack(c, p.wide || []); c.scrollTop = p.top || 0; }
+function wayName(to) {
+  if (to.startsWith('project-')) return projLabel(proj(to.slice(8))); if (to.startsWith('call-')) return 'Call'; if (to.startsWith('teamfiles-')) return 'Team files';
+  const own = { 'form-edit': 'Form', 'workflow-edit': 'Workflow', autolog: 'What Elevate did' }[to]; if (own) return own;
+  for (const s of (typeof navNow === 'function' ? navNow(true) : NAV)) { const x = s[2].find(y => y[0] === to); if (x) return to === (NAV.find(g => g[0] === s[0]) || s)[2][0][0] ? s[1] : x[1]; }
+  return 'Back';
+}
+// The back link itself. `other` is where it goes when the page was opened from a link or an email.
+function wayBack(other) { let to = WAY.from[hereIs()]; if (!to || roleStops(to) || (to.startsWith('project-') && !proj(to.slice(8)))) to = other; return `<a href="#${esc(to)}" data-act="way.back" data-to="${esc(to)}" class="back" id="way-back">‹ ${esc(wayName(to))}</a>`; }
+ACT['way.back'] = d => { if (d.to.startsWith('project-')) V.tabNext = (V.tabMem || {})[d.to.slice(8)] || null; go(d.to, { keep: true }); wayScroll(d.to); };
 function go(to, opt) {
   if (roleStops(to)) to = 'dashboard';
   if (V.route === 'project' && V.id) (V.tabMem = V.tabMem || {})[V.id] = V.tab;   // so the Back button returns to the tab that was open
-  if ((to === 'form-edit' || to === 'proposal-edit' || to === 'client-view') && V.route !== to) V.cameFrom = { to: V.route === 'project' ? 'project-' + V.id : V.route, tab: V.tab };
+  wayLeave(to, { keep: !!(opt && (opt.keep || opt.replace)), walk: !!(opt && opt.walk) });
+  if ((to === 'form-edit' || to === 'proposal-edit' || to === 'client-view') && V.route !== to && !(opt && opt.keep)) V.cameFrom = { to: V.route === 'project' ? 'project-' + V.id : V.route, tab: V.tab };
   document.body.classList.remove('tools-open');
   const prev = V.route + '|' + V.id;
   if (typeof czReveal === 'function') czReveal(to);   // a page that was switched off comes back the first time it is opened
@@ -211,9 +260,9 @@ function go(to, opt) {
 // Leaving an editor or a preview: back to the page it was opened from, and the editor does not stay in the Back history.
 function goBackOr(fallback, tab) { const f = V.cameFrom; V.cameFrom = null; if (f && f.to && !['form-edit', 'proposal-edit', 'client-view'].includes(f.to)) { V.tabNext = f.tab || null; go(f.to, { replace: true }); if (f.tab && V.route === 'project') { V.tab = tabKey(f.tab); render(); } return; } if (tab) V.tabNext = tab; go(fallback, { replace: true }); }
 ACT.go = d => { if ($('#modal-root').classList.contains('open')) closeModal();   // a link inside a window goes to its page, so the window steps out of the way
-  const t = d.tab && tabKey(d.tab); if (t) V.tabNext = t; go(d.to); if (t) { V.tab = t; render(); } };
+  const t = d.tab && tabKey(d.tab); if (t) V.tabNext = t; go(d.to, d.walk ? { walk: true } : undefined); if (t) { V.tab = t; render(); } };
 ACT.tab = d => { V.tab = tabKey(d.tab); render(); };
-window.addEventListener('hashchange', () => { const r = parseHash(); if (roleStops(r.route)) return go('dashboard'); if (r.route !== V.route || r.id !== V.id) { if ($('#modal-root').classList.contains('open')) closeModal(); V.route = r.route; V.id = r.id; V.mode = r.route === 'client-view' ? 'client' : 'studio'; if (r.route === 'project') V.tab = (V.tabMem || {})[r.id] || 'overview'; render(); } });
+window.addEventListener('hashchange', () => { const r = parseHash(); if (roleStops(r.route)) return go('dashboard'); if (r.route !== V.route || r.id !== V.id) { if ($('#modal-root').classList.contains('open')) closeModal(); const to = r.id ? r.route + '-' + r.id : r.route; wayLeave(to, { keep: !!WAY.from[to] }); V.route = r.route; V.id = r.id; V.mode = r.route === 'client-view' ? 'client' : 'studio'; if (r.route === 'project') V.tab = (V.tabMem || {})[r.id] || 'overview'; render(); wayScroll(to); } });
 
 /* ---------- shell ---------- */
 function navCounts() {
@@ -290,6 +339,7 @@ function render() {
   applyLook(S.settings && S.settings.studio && S.settings.studio.look);
   if (typeof ensureStages === 'function' && S.settings && S.settings.stages && ensureStages()) save();
   if (typeof ensureTypes === 'function' && S.settings && S.settings.sessionTypes && ensureTypes()) save();
+  if (typeof ensureTitles === 'function' && ensureTitles()) save();
   if (typeof ensureFullNames === 'function' && S.settings && ensureFullNames()) save();
   if (typeof ensureKindPages === 'function' && S.settings && ensureKindPages()) save();
   const c = $('#content'); if (!c) return;
@@ -347,15 +397,16 @@ function commit() { tick(); save(); render(); }
 
 /* ---------- global events ---------- */
 document.addEventListener('click', e => {
-  if (e.target.id === 'modal-root') return closeModal();
+  if (e.target.id === 'modal-ask') return LEAVE_W.down === e.target ? ACT['modal.keep']() : undefined;
+  if (e.target.id === 'modal-root') { if (LEAVE_W.down === e.target && (!LEAVE_W.up || LEAVE_W.up === e.target)) modalLeave(); return; }
   const el = e.target.closest('[data-act]'); if (!el) { $('#search-pop')?.classList.add('hide'); return; }
   if ((el.tagName === 'A' && !el.hasAttribute('data-out')) || e.target.closest('a[href^="#"]')) e.preventDefault();   // a button inside a linked card must not also follow the link
   const inner = e.target.closest('input,select,textarea,label,a[target]'); if (inner && inner !== el && el.contains(inner)) return;
   const fn = ACT[el.dataset.act]; if (fn) undoable(el.dataset.act, el, () => busyWhile(el, fn(el.dataset, el, e)));
 });
-document.addEventListener('submit', e => { const f = e.target.closest('form[data-form]'); if (!f) return; e.preventDefault(); const fn = FORM[f.dataset.form]; if (fn) busyWhile(e.submitter, fn(formVals(f), f, e.submitter)); });
+document.addEventListener('submit', e => { const f = e.target.closest('form[data-form]'); if (!f) return; e.preventDefault(); const fn = FORM[f.dataset.form]; if (!fn) return; LEAVE_W.saving = true; let r; try { r = fn(formVals(f), f, e.submitter); } finally { Promise.resolve(r).catch(() => { }).then(() => { LEAVE_W.saving = false; }); } busyWhile(e.submitter, r); });
 document.addEventListener('change', e => { const el = e.target.closest('[data-chg]'); if (el && CHG[el.dataset.chg]) CHG[el.dataset.chg](el.type === 'checkbox' ? el.checked : el.value, el.dataset, el); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('#search-pop')?.classList.add('hide'); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing) { modalLeave(); $('#search-pop')?.classList.add('hide'); } });
 document.addEventListener('input', e => {
   if (e.target.id !== 'search') return;
   const q = e.target.value.trim().toLowerCase(), pop = $('#search-pop');

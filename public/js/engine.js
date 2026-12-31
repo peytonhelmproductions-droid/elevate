@@ -110,7 +110,7 @@ function leadCall(p, met) {
 /* The numbers for one set of leads, by what their stages mean. */
 function pipeNumbers(list) {
   const met = new Set(S.appts.filter(a => a.projectId && a.status !== 'cancelled' && salesAppt(a)).map(a => a.projectId)), out = { leads: list.length, booked: 0, taken: 0, missed: 0, won: 0, wonCall: 0, lost: 0, value: 0 };
-  list.forEach(p => { const c = leadCall(p, met); if (c.call) out.booked++; if (c.took) out.taken++; if (c.miss) out.missed++; if (c.won && c.took) out.wonCall++; if (c.won) { out.won++; out.value += projMoney(p).total || p.estValue || 0; } if (p.status === 'lost') out.lost++; });
+  list.forEach(p => { const c = leadCall(p, met); if (c.call) out.booked++; if (c.took) out.taken++; if (c.miss) out.missed++; if (c.won && c.took) out.wonCall++; if (c.won) { out.won++; out.value += projMoney(p).count || p.estValue || 0; } if (p.status === 'lost') out.lost++; });
   return out;
 }
 /* Calls that never went through the scheduler here: booked in another tool before an import, or a card moved by hand to "Call booked".
@@ -127,9 +127,9 @@ function roleGuess(name, kind) { const k = String(name || '').toLowerCase(); ret
 /* Where a new lead starts. A business that runs on one pipeline of its own, with nobody left in the standard one, starts leads there,
    and the standard pipelines drop out of sight. The owner can also say so outright (meta.homePipe). */
 function homePipe() {
-  const ps = S.settings.pipelines || [], m = S.settings.meta || {}; if (m.homePipe === 'main') return null; const set = ps.find(x => x.id === m.homePipe); if (set) return set;
+  const ps = S.settings.pipelines || [], m = S.settings.meta || {}; if (m.homePipe === 'main' && !m.unlocked) return null; const set = ps.find(x => x.id === m.homePipe); if (set) return set;
   // Not said: the first pipeline of your own, as long as nobody is left in the standard one.
-  const own = ps.filter(x => x.own); return own.length && !S.projects.some(p => !p.pipe || !ps.some(x => x.id === p.pipe)) ? own[0] : null;
+  const own = ps.filter(x => x.own); return own.length && (m.unlocked || !S.projects.some(p => !p.pipe || !ps.some(x => x.id === p.pipe))) ? own[0] : null;
 }
 // A lead still sitting where leads start: the standard first stage, or the first lead stage of a pipeline of the owner's own.
 function isNewStage(p) {
@@ -139,13 +139,22 @@ function isNewStage(p) {
 /* The standard stages turned into a pipeline of the owner's own, so every stage can be renamed, moved or removed. Everyone keeps the
    stage they are in. Automatic moves and workflows go by what a stage means, so they carry on as before. Returns the new pipeline. */
 function stdUnlock(name) {
+  ensureStages0();
   const st = S.settings.stages, std = st.filter(x => !x.only), pls = (S.settings.pipelines = S.settings.pipelines || []), id = uid('pl'), map = {};
   const pl = { id, name: String(name || 'Pipeline').slice(0, 30), own: true, stages: ['none'], names: {}, types: [], team: '' }; pls.push(pl);
   std.filter(x => !x.off).forEach(x => { const n = { id: uid('st'), name: x.name, kind: x.kind, custom: true, only: id, role: x.role || STD_ROLE[x.id] || roleGuess(x.name, x.kind) }; if (x.side) n.side = true; n.kind = roleKind(n.role); map[x.id] = n.id; st.push(n); });
   const near = sid => { let i = std.findIndex(x => x.id === sid); while (i > 0 && !map[std[i].id]) i--; return map[(std[i] || std[0]).id] || Object.values(map)[0]; };
   S.projects.forEach(p => { if (p.pipe && pls.some(x => x.id === p.pipe && x.own && x !== pl)) return; const was = p.stage; p.pipe = id; p.stage = map[was] || near(was); reachNote(p, p.stage, p.stageAt); });
   S.runs.forEach(r => { const p = S.projects.find(x => x.id === r.projectId); if (r.stageId && map[r.stageId] && p && p.pipe === id) r.stageId = map[r.stageId]; });
-  const m = S.settings.meta; m.homePipe = id; m.pipe = id; return pl;
+  const m = S.settings.meta; m.homePipe = id; m.pipe = id; m.unlocked = true; return pl;
+}
+/* Once a studio's stages are its own (meta.unlocked), nobody is left without a pipeline: a lead that arrives with none, from an import or another tool,
+   goes to the pipeline new leads start in, on the stage that means the same. Nothing is sent and no workflow starts. Without this, one such
+   lead would bring the standard Main and Booked tabs back. */
+function pipeAdopt() {
+  const ps = S.settings.pipelines || []; if (!(S.settings.meta || {}).unlocked || !ps.some(x => x.own)) return false; const ids = new Set(ps.map(x => x.id)), hp = homePipe(); if (!hp) return false; let n = 0;
+  S.projects.forEach(p => { if (p.pipe && ids.has(p.pipe)) return; reachNote(p, p.stage, p.stageAt); p.pipe = hp.id; const mine = S.settings.stages.filter(x => !x.off && x.only === hp.id); if (!mine.length) return; const to = pipeStageFor(p, p.stage); p.stage = mine.some(x => x.id === to) ? to : (mine.find(x => x.kind === 'lead' && x.role !== 'lost') || mine[0]).id; n++; });
+  return n > 0;
 }
 // Puts a new lead at the start of one of the studio's own pipelines: the pipeline, and its first stage when the lead's stage is not in it.
 function pipeStart(p, id) {
@@ -161,7 +170,7 @@ function createLead(d, opt = {}) {
     id: uid('p'), contactId: c.id, name: d.projectName || `${coupleName(c)}${d.type && d.type !== 'Event' ? ' ' + d.type : ''}`, type: d.type || df.type,
     stage: 'inquiry', status: 'active', eventDate: d.eventDate || '', venue: d.venue || '', city: d.city || '', source: d.source || df.source || 'Other', ...(d.referrer ? { referrer: String(d.referrer).trim().slice(0, 80) } : {}), services: d.services || df.services,
     budget: d.budget || '', packageId: d.packageId || '', estValue: Number(d.estValue) || 0, notes: d.notes || '', team: [], created: opt.ts || nowISO(), stageAt: opt.ts || nowISO(),
-    firstResponseAt: null, bookedAt: null, timeline: [], shots: [], vendors: [], deliverables: [], activity: [], portalToken: typeof mkToken === 'function' ? mkToken() : ''
+    firstResponseAt: null, bookedAt: null, timeline: [], shots: [], vendors: [], deliverables: [], activity: [], portalToken: typeof mkToken === 'function' ? mkToken() : '', ...(d.tracking && Object.keys(d.tracking).length ? { tracking: d.tracking } : {})
   };
   if (p.portalToken) setPortalName(p, slugFor(p));
   if (!opt.silent || opt.home) { const hp = homePipe(), f1 = hp && S.settings.stages.find(s => !s.off && s.only === hp.id && s.kind === 'lead' && s.role !== 'lost'); if (f1) { p.pipe = hp.id; p.stage = f1.id; } }
@@ -171,7 +180,7 @@ function createLead(d, opt = {}) {
   S.projects.push(p);
   log(p, 'lead', `New lead via ${opt.via || p.source}`, opt.ts);
   if (!opt.silent && replyCfg().on) p.replyDue = nowISO();   // a first reply is drafted once the rest of what they sent is saved
-  if (!opt.silent) { emit('lead.created', p, { via: opt.via || p.source }); trigger('lead_created', p); }
+  if (!opt.silent) { emit('lead.created', p, { via: opt.via || p.source, ...(opt.form ? { form: opt.form } : {}) }); trigger('lead_created', p); }
   return p;
 }
 // A lead in a pipeline of its own stays on that pipeline's stages. An automatic move to a stage the pipeline does not use
@@ -219,7 +228,8 @@ function ensureFullNames() {
   S.contractTpls.forEach(t => { if (old[t.body] && old[t.body] !== t.body) t.body = old[t.body]; }); st.meta.fullNames = 1; return true;
 }
 const fullNamesLeft = () => (S.settings.meta.fullNames === 2 ? [] : (S.contractTpls || []).filter(t => /\{\{client\.names\}\}/.test(JSON.stringify(t))));
-function ensureStages() {
+function ensureStages() { const a = ensureStages0(), b = pipeAdopt(); return a || b; }
+function ensureStages0() {
   const m = S.settings && S.settings.meta, sts = S.settings && S.settings.stages; if (!m || !sts || m.noshowStage) return false;
   m.noshowStage = true; if (sts.some(s => s.id === 'noshow')) return true;
   const i = sts.findIndex(s => s.id === 'consult'); sts.splice(i >= 0 ? i + 1 : 1, 0, { id: 'noshow', name: 'No-show or canceled', kind: 'lead', side: true }); return true;
@@ -274,9 +284,9 @@ function conflictsFor(p) {
 }
 function projMoney(p) {
   const invs = S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft');
-  if (invs.length) return invs.reduce((a, i) => { const t = invTotals(i); a.total += t.total; a.paid += t.paid; a.balance += t.balance; return a; }, { total: 0, paid: 0, balance: 0, est: false });
+  if (invs.length) return invs.reduce((a, i) => { const t = invTotals(i); a.total += t.total; a.paid += t.paid; a.balance += t.balance; a.count += t.total - invCut(i); return a; }, { total: 0, paid: 0, balance: 0, count: 0, est: false });
   const pk = pkg(p.packageId); const v = p.estValue || (pk ? pk.price : 0);
-  return { total: v, paid: 0, balance: v, est: true };
+  return { total: v, paid: 0, balance: v, count: v, est: true };
 }
 
 /* ---------- invoices ---------- */
@@ -287,6 +297,22 @@ function invTotals(inv) {
   // Money given back comes off what was paid. It does not make the client owe it again: what is still to pay stays as it was.
   const got = r2(inv.schedule.filter(x => x.paidAt).reduce((s, x) => s + x.amount, 0)), refunded = r2(inv.schedule.reduce((s, x) => s + refunds(x), 0));
   return { sub: r2(sub), disc: r2(disc), tax, fees, total, paid: r2(got - refunded), refunded, balance: r2(total - got) };
+}
+/* ---------- lines that are not income ----------
+   A line with noCount (a card fee passed on to the client, say) is billed and paid like any other, and left out of the studio's own numbers.
+   The client never sees the mark (noMark in ctx-extra.js). What a client owes and has paid always stays the full amount: total, paid, balance.
+   Reports, goals and booked value read projMoney().count and payments()[].count instead. The left-out part is spread over the payments by size,
+   after any discount and with its tax, and rounded so that the parts add up to the whole. Late fees have no line, so they always count. */
+function cutShare(inv) {
+  const l = inv.items || [], v = i => (Number(i.qty) || 0) * (Number(i.price) || 0); if (!l.some(i => i.noCount)) return 0;
+  const sub = l.reduce((s, i) => s + v(i), 0), cut = l.reduce((s, i) => s + (i.noCount ? v(i) : 0), 0); return sub > 0 ? Math.min(1, Math.max(0, cut / sub)) : 0;
+}
+const invCut = inv => { const s = cutShare(inv); if (!s) return 0; const t = invTotals(inv); return r2((t.total - t.fees) * s); };
+// The part of one payment (or of money given back from it) that is left out.
+function partCut(inv, part, back) {
+  const s = cutShare(inv); if (!s) return 0; const own = x => (Number(x.amount) || 0) - ((x.lateFee && Number(x.lateFee.amount)) || 0); let run = 0, was = 0, cut = 0;
+  for (const x of inv.schedule) { was = run; run += own(x); if (x === part || x.id === part.id) { cut = r2(r2(run * s) - r2(was * s)); break; } }
+  return back == null ? cut : part.amount > 0 ? r2(back * cut / part.amount) : 0;
 }
 /* ---------- late fees ----------
    settings.payments.lateFee = { on, type: 'flat' | 'pct', value, days, from }. The fee is added to the late payment itself (part.lateFee = { amount, at, how }),
@@ -378,11 +404,12 @@ function nextInvNumber() { const n = (S.settings.invoiceSeq || 1000) + 1; S.sett
 /* Money and leads from an old CRM do not always say when. Those are kept, and left out of every "this month" and "this year" number:
    guessing a date (above all today's) makes six years of income look like one good month. All time still counts them. */
 const payDated = (inv, x) => !x.undated && !(inv.imp && x.label === 'Paid before import' && !x.dated);
-// Every payment as one line: its day, amount and where it stands. The money chart and the yearly goal read this, here and on the server.
+// Every payment as one line: its day, amount and where it stands. Money received is what counts (see noCount above); money still owed is the full amount.
+// The money chart and the yearly goal read this, here and on the server.
 function moneyLines(bare) {
   const td = today(), now = nowISO(), out = []; S.invoices.forEach(inv => { if (inv.status === 'draft') return; const p = proj(inv.projectId);
-    inv.schedule.forEach(x => { const a = Number(x.amount) || 0; if (!a) return; let d, k; if (x.paidAt) { if (!payDated(inv, x)) return; d = dayOf(x.paidAt); k = 'paid'; (x.refunds || []).forEach(r => { const y = { d: dayOf(r.at), a: -r.amount, k: 'paid' }; out.push(bare ? y : Object.assign(y, { who: p ? p.name : '', t: 'Refund: ' + (x.label || ''), inv: inv.id })); }); } else { if (!p || p.status === 'lost' || !x.due) return; d = x.due; k = x.apWait && x.apWait > now ? 'wait' : d < td ? 'late' : 'next'; }
-      out.push(bare ? { d, a, k } : { d, a, k, who: p ? p.name : '', t: x.label || '', inv: inv.id }); }); }); return out; }
+    inv.schedule.forEach(x => { let a = Number(x.amount) || 0, c = 0; if (!a) return; let d, k; if (x.paidAt) { if (!payDated(inv, x)) return; d = dayOf(x.paidAt); k = 'paid'; c = partCut(inv, x); a = r2(a - c); (x.refunds || []).forEach(r => { const y = { d: dayOf(r.at), a: -r2(r.amount - partCut(inv, x, r.amount)), k: 'paid' }; out.push(bare ? y : Object.assign(y, { who: p ? p.name : '', t: 'Refund: ' + (x.label || ''), inv: inv.id })); }); } else { if (!p || p.status === 'lost' || !x.due) return; d = x.due; k = x.apWait && x.apWait > now ? 'wait' : d < td ? 'late' : 'next'; }
+      if (!a) return; out.push(bare ? { d, a, k } : { d, a, k, c, who: p ? p.name : '', t: x.label || '', inv: inv.id }); }); }); return out; }
 let IMPDAY = null;   // the day each import ran, for leads that came in before this was kept track of
 function leadDated(p) {
   if (p.notLead) return false;
@@ -424,7 +451,7 @@ const nameKey = v => String(v || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '
 const typeNamed = (t, title) => { const k = nameKey(title); return !!k && [t.name].concat(String(t.calName || '').split(',')).some(n => nameKey(n) === k); };
 const apptIs = (a, id) => (a.typeId ? a.typeId === id : (t => !!t && typeNamed(t, a.title))(((S.settings || {}).sessionTypes || []).find(t => t.id === id)));
 // A plan can cost more or less than the listed price (adj: 5 is 5% more, -3 is 3% less). It is its own line on the invoice, so the client sees why.
-function planLine(inv, plan) { inv.items = inv.items.filter(i => !i.planAdj); const n = Number(plan && plan.adj) || 0; if (!n || inv.custom) return; const sub = inv.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.price) || 0), 0), amt = r2(sub * n / 100); if (amt) inv.items.push({ desc: `${plan.name} (${n > 0 ? '+' : ''}${n}%)`, qty: 1, price: amt, planAdj: true }); }
+function planLine(inv, plan) { const off = inv.items.some(i => i.planAdj && i.noCount); inv.items = inv.items.filter(i => !i.planAdj); const n = Number(plan && plan.adj) || 0; if (!n || inv.custom) return; const sub = inv.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.price) || 0), 0), amt = r2(sub * n / 100); if (amt) inv.items.push({ desc: `${plan.name} (${n > 0 ? '+' : ''}${n}%)`, qty: 1, price: amt, planAdj: true, ...(off ? { noCount: true } : {}) }); }
 // What each copy of a repeating invoice comes to.
 const recurTotal = inv => (inv.recur && inv.recur.items ? r2(inv.recur.items.reduce((n, x) => n + x.qty * x.price, 0) * (1 + (Number(inv.taxRate) || 0) / 100)) : invBase(inv));
 // What the items come to, without any late fee.
@@ -546,7 +573,7 @@ const docStyle = x => { const s = (x && (x.live || x.site)) || {}, l = s.pal || 
 
 /* ---------- contracts ---------- */
 // Both people sign unless the template, the proposal or the contract says only the main client does.
-function contractSigners(p, who) { const c = contactOf(p), l = [{ id: uid('sg'), name: c.name || 'Client', sig: null, role: 'client' }]; if (who !== 'one' && c.partnerName) l.push({ id: uid('sg'), name: c.partnerName, sig: null, role: 'partner' }); return l; }
+function contractSigners(p, who) { const c = contactOf(p), g = /^g:/.test(who || '') ? fullGuests(p).find(x => x.id === who.slice(2)) : null; if (g) return [{ id: uid('sg'), name: g.name, sig: null, role: 'other' }]; const l = [{ id: uid('sg'), name: c.name || 'Client', sig: null, role: 'client' }]; if (who !== 'one' && c.partnerName) l.push({ id: uid('sg'), name: c.partnerName, sig: null, role: 'partner' }); return l; }
 /* Blanks: a studio's own fields in one contract, written {{my.ID}}. Each says who fills it in (who: studio, client, or other: one more person who signs),
    whether it must be filled (req), whether the client can change what is already there (ro), and a hint (ph). Typed once, it shows in every spot.
    auto: what it starts with. 'package', 'price' and 'plan', or 'f:' and the name of any detail Elevate fills in ('f:partner.email'). */
@@ -617,7 +644,7 @@ function sendContract(c, opt = {}) {
   c.bodyFinal = blankFill(fill(c.body, p, { __invs: docInvs(p, c) }), c, b => !blankOpen(b)); c.status = 'sent'; c.sentAt = opt.ts || nowISO();
   if (c.otherId && !opt.ts) { delete c.mailId; if (!otherWaits(c)) mailOther(c); }
   const py = c.payerId ? payerOf(p, c.payerId) : null;
-  c.audit.push({ ts: c.sentAt, event: (opt.word === 'shared by link' ? 'Link shared with ' : opt.word === 'marked as sent' ? 'Marked as sent to ' : 'Sent to ') + (py ? py.email || py.name : contactOf(p).email || 'client') });
+  c.audit.push({ ts: c.sentAt, event: (opt.word === 'shared by link' ? 'Link shared with ' : opt.word === 'marked as sent' ? 'Marked as sent to ' : 'Sent to ') + (py ? py.email || py.name : opt.to || contactOf(p).email || 'client') });
   log(p, 'contract', `${DOC_KIND[c.kind] || 'Contract'} ${opt.word || 'sent'}: ${c.title}`, opt.ts);
   PENDING.push(sha256(c.bodyFinal).then(h => { if (h) { c.hash = h; save(); } })); if (PENDING.length > 50) PENDING.splice(0, 25);
 }
@@ -634,7 +661,7 @@ function signContract(c, sig, opt = {}) {
   if (held && !opt.silent && !otherWaits(c)) { const y = payerOf(p, c.otherId), m = mailOther(c); if (y) log(p, 'contract', m ? `${c.title}: emailed to ${y.name} to sign` : `${c.title}: ${y.name} can sign now. Copy their link under Someone else paying.`, ts); }
   if (!list || !list.some(s => !s.sig)) c.bodyFinal = String(c.bodyFinal || '').replace(/\{\{my\.\w+\}\}/g, '');
   if (typed.length) PENDING.push(sha256(c.bodyFinal).then(h => { if (h) { c.hash = h; save(); } }));
-  c.audit.push({ ts, event: `Signed by ${sig.name} (${sig.mode === 'drawn' ? 'drawn signature' : 'typed signature'})${opt.ip ? ' from IP ' + opt.ip : ''}` });
+  c.audit.push({ ts, event: `Signed by ${sig.name} (${sig.mode === 'drawn' ? 'drawn signature' : 'typed signature'})${opt.ip ? ' from IP ' + opt.ip : ''}${opt.link ? ', on ' + opt.link + "'s own link" : ''}` });
   log(p, 'contract', `${DOC_KIND[c.kind] || 'Contract'} signed by ${sig.name}`, ts);
   const settle = () => { const main = c.kind === 'extra' ? S.contracts.find(x => x.id === c.parentId) : c.kind ? null : c, pr = main && S.proposals.find(x => x.contractId === main.id); if (pr && bundleDone(main)) acceptProposal(pr, { ts: opt.silent ? ts : '' }); };   // a proposal is accepted when its agreement is signed, not before
   if (list && list.some(s => !s.sig)) return settle();
@@ -656,10 +683,26 @@ const DOC_KIND = { extra: 'Document', amendment: 'Amendment', addendum: 'Addendu
 /* Email between the studio and somebody else who pays or signs is not the clients' business, and it holds that person's private link: whoever opens it
    can sign as them. It never shows on the clients' own page. (py: written for that person. The rest finds the ones sent before it was marked.) */
 function notTheirs(m, p) {
-  if (m.py) return true; const l = (p && p.payers) || []; if (!l.length) return false; const c = contactOf(p), low = v => String(v || '').trim().toLowerCase(), own = [c.email, c.partnerEmail].concat(c.also || []).map(low), at = low(m.dir === 'in' ? m.from : m.to), text = String(m.body || '') + String(m.html || '');
+  if (m.py) return true; if (m.by) return false; const l = ((p && p.payers) || []).concat((p && p.guests) || []); if (!l.length) return false; const c = contactOf(p), low = v => String(v || '').trim().toLowerCase(), own = [c.email, c.partnerEmail].concat(c.also || []).map(low), at = low(m.dir === 'in' ? m.from : m.to), text = String(m.body || '') + String(m.html || '');
   return l.some(y => (y.token && text.includes(y.token)) || (y.email && low(y.email) === at && !own.includes(at)));
 }
 const payerOf = (p, id) => ((p && p.payers) || []).find(x => x.id === id) || null;
+/* People with access to a client's page (p.guests): a link of their own that shows only what is ticked (sees: plan, money). They are not payers and not
+   signers, so nothing that looks for either ever finds them.
+   'all' is full access: a second main client (the person at a company who signs and pays). Their link is their own, and the server treats it as the client's
+   (projectByToken in ctx-extra.js): they see it all, sign, pay, write and answer. Taking them off closes their link and leaves the client's alone. */
+const GUEST_MAX = 12, GUEST_SEES = [['plan', 'schedule and files'], ['money', 'invoices']];
+const guestOf = (p, id) => ((p && p.guests) || []).find(x => x.id === id) || null, guestSees = (g, k) => !!g && Array.isArray(g.sees) && g.sees.includes(k), guestFull = g => guestSees(g, 'all'), fullGuests = p => ((p && p.guests) || []).filter(guestFull), guestSays = g => guestFull(g) ? 'everything the client sees, and can sign' : GUEST_SEES.filter(x => guestSees(g, x[0])).map(x => x[1]).join(', ') || 'nothing';
+const guestLink = g => (typeof PORTAL_BASE === 'string' && g && g.token ? PORTAL_BASE + '/p/' + g.token : ''), guestBits = d => ({ name: String(d.name || '').trim().slice(0, 120), email: String(d.email || '').trim().slice(0, 200), relation: String(d.relation || '').trim().slice(0, 60), sees: (d.sees || []).includes('all') ? ['all'].concat(GUEST_SEES.map(x => x[0])) : GUEST_SEES.map(x => x[0]).filter(k => (d.sees || []).includes(k)) });
+// Someone with full access by their email: a document sent to that address carries their own link.
+const guestByMail = (p, e) => { e = String(e || '').trim().toLowerCase(); return (e && fullGuests(p).find(g => String(g.email || '').toLowerCase() === e)) || null; };
+function addGuest(p, d) { const g = Object.assign({ id: uid('gu') }, guestBits(d), { token: typeof mkToken === 'function' ? mkToken() : '', created: nowISO() }); p.guests = (p.guests || []).concat(g); log(p, 'note', `${g.name} was given access: ${guestSays(g)}`); return g; }
+function changeGuest(p, g, d) { const was = guestSays(g); Object.assign(g, guestBits(d)); if (guestSays(g) !== was) log(p, 'note', `${g.name} now sees: ${guestSays(g)}`); return g; }
+function removeGuest(p, id) { const g = guestOf(p, id); if (!g) return; p.guests = p.guests.filter(x => x.id !== id); log(p, 'note', `${g.name} no longer has access. Their link stopped working.`); }
+// Written to that person only (py), so it never shows on the clients' page, and it does not count as answering the client (bulk).
+function mailGuest(p, g, v) { if (!g.email || !guestLink(g) || !['live', 'gmail'].includes(S.settings.email.mode)) return null; const m = sendEmail(p, { to: g.email, subject: v.subject, body: `${String(v.body || '').trim()}\n\n[button:Open my page](${guestLink(g)})` }, { bulk: true }); m.py = g.id; return m; }
+// Until 3.28.0 an invoice made without a package was called "Photography services", whatever the studio does.
+function ensureTitles() { let ch = false; (S.invoices || []).forEach(i => { if (i.title === 'Photography services') { i.title = 'Services'; ch = true; } }); return ch; }
 const changesOf = c => S.contracts.filter(x => x.parentId === c.id);
 function newAmendment(parent, kind, opt = {}) {
   const p = proj(parent.projectId), add = kind === 'addendum', n = changesOf(parent).filter(x => x.kind === (add ? 'addendum' : 'amendment')).length + 1, when = parent.clientSig ? fmtD(String(parent.clientSig.ts).slice(0, 10)) : 'an earlier date', who = (signersOf(parent) || [{ name: contactOf(p).name || 'Client' }]).map(g => g.name);
@@ -761,7 +804,10 @@ const docProp = (kind, id) => S.proposals.find(q => (kind === 'proposal' ? q.id 
 // An invoice whose proposal has ended: it cannot be paid, and nobody is reminded about it. (`shut` is set by the server for someone who pays on their own link.)
 /* A card saved without paying anything (p.cardAsk = { at }: the studio asked for it). It covers what is due after today; what is already due is still paid
    by hand, so "nothing is charged today" is always true (setAutopay in src/ctx-extra.js marks those apSkip). */
-const cardParts = p => (p ? S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft' && !invShut(i) && !awayInv(p, i)).flatMap(i => i.schedule.filter(x => !x.paidAt && x.due && x.amount > 0).map(x => ({ inv: i, part: x }))).sort((a, b) => a.part.due.localeCompare(b.part.due)) : []);
+// Card payments switched off for one invoice (inv.noCard). It then takes no card, PayPal or Square, and a saved card is never charged for it.
+// An agreement that is paid by automatic card payments (autopayMust) wins over it.
+const invNoCard = inv => !!inv && !!inv.noCard && !inv.autopayMust;
+const cardParts = p => (p ? S.invoices.filter(i => i.projectId === p.id && i.status !== 'draft' && !invShut(i) && !awayInv(p, i) && !invNoCard(i)).flatMap(i => i.schedule.filter(x => !x.paidAt && x.due && x.amount > 0).map(x => ({ inv: i, part: x }))).sort((a, b) => a.part.due.localeCompare(b.part.due)) : []);
 const cardLater = p => cardParts(p).filter(x => x.part.due > today());
 const cardAgain = p => S.invoices.some(i => i.projectId === p.id && i.status !== 'draft' && ((i.recur && i.recur.next) || i.monthly || i.recurFrom));
 const cardLink = p => { const x = cardLater(p)[0]; return x && portalUrl(p) ? portalUrl(p) + '#invoice-' + x.inv.id : ''; };
@@ -788,7 +834,7 @@ function proposalContract(pr, p, inv, opt = {}) {
    (held = the proposal's id) and can be changed until it goes out. The client gets one page at a time: welcome, invoice, agreement, payment, thank
    you. Nothing is owed until the agreement is signed. Every page reads the same invoice, so the numbers always match. */
 const finalInv = pr => (pr && pr.final && S.invoices.find(i => i.id === pr.invoiceId)) || null;
-const finalItems = (pk, adds) => [{ desc: pk.name, inc: pkgLines(pk), qty: 1, price: Number(pk.price) || 0, pkgId: pk.id }].concat(adds.map(a => ({ desc: a.name, qty: 1, price: Number(a.price) || 0, addId: a.id })));
+const finalItems = (pk, adds) => [{ desc: pk.name, inc: pkgLines(pk), qty: 1, price: Number(pk.price) || 0, pkgId: pk.id }].concat(adds.map(a => ({ desc: a.name, qty: 1, price: Number(a.price) || 0, addId: a.id, ...(a.noCount ? { noCount: true } : {}) })));
 function finalMake(pr, opt = {}) {
   const p = proj(pr.projectId), sel0 = pr.selected || {}, pk = pkg(sel0.packageId || (pr.packageIds || [])[0]); if (!pk) return null; const adds = (sel0.addonIds || pr.addonIds || []).map(id => S.addons.find(a => a.id === id)).filter(Boolean);
   pr.final = true; pr.packageIds = [pk.id]; pr.addonIds = adds.map(a => a.id); pr.planIds = []; pr.selected = { packageId: pk.id, addonIds: pr.addonIds.slice() };
@@ -842,7 +888,7 @@ function selectProposal(pr, packageId, addonIds, opt = {}) {
   if (oldI) S.invoices = S.invoices.filter(i => i !== oldI);
   if (opt.planId && (pr.planIds || []).concat(pr.planTplId).includes(opt.planId) && S.planTpls.some(t => t.id === opt.planId)) { if (opt.planId !== pr.planTplId) { pr.planIds = [...new Set((pr.planIds || []).concat(pr.planTplId))]; pr.planTplId = opt.planId; } }
   pr.selected = { packageId, addonIds: addonIds || [] }; p.packageId = packageId;
-  const items = [{ desc: pk.name, inc: pkgLines(pk), qty: 1, price: pk.price, pkgId: pk.id }].concat((addonIds || []).map(id => S.addons.find(a => a.id === id)).filter(Boolean).map(a => ({ desc: a.name, qty: 1, price: a.price, addId: a.id })));
+  const items = [{ desc: pk.name, inc: pkgLines(pk), qty: 1, price: pk.price, pkgId: pk.id }].concat((addonIds || []).map(id => S.addons.find(a => a.id === id)).filter(Boolean).map(a => ({ desc: a.name, qty: 1, price: a.price, addId: a.id, ...(a.noCount ? { noCount: true } : {}) })));
   const inv = newInvoice(p, { title: pk.name, items, planTplId: pr.planTplId, ts: opt.ts }); inv.held = pr.id; pr.invoiceId = inv.id; if (pkgMonthly(pk)) inv.monthly = pkgMonthly(pk);
   // The agreement goes out now, with this invoice's figures in it. The invoice itself waits as a draft: nothing is owed until the agreement is signed.
   if (pr.autopayMust) inv.autopayMust = true;
@@ -907,6 +953,9 @@ function fillLead(p, d) {
   if (d.referrer && !p.referrer) p.referrer = String(d.referrer).trim().slice(0, 80);
   if (d.notes && !String(p.notes || '').includes(d.notes)) p.notes = p.notes ? p.notes + '\n\n' + d.notes : d.notes;
 }
+// What the studio's own emails call the leads from a form ("New Ads Call App lead"): what was typed for it, or else its name without the brackets.
+const formLabel = f => String((f && (String(f.alertAs || '').trim() || String(f.name || '').replace(/[()\[\]]/g, ' '))) || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+const leadWords = l => (!l ? 'lead' : /\bleads?$/i.test(l) ? l.replace(/s$/i, '') : l + ' lead');
 function formExtras(p, form, answers, d) {
   Object.keys(d).forEach(k => { if (k.startsWith('cf_')) p[k] = d[k]; });   // answers copied into the studio's own fields
   // Hidden fields (ad tracking and other values read from the page address) are kept with the lead.
@@ -982,7 +1031,7 @@ function submitLeadForm(form, answers, opt = {}) {
      It is never counted as a new lead, and nothing that welcomes a new lead starts. */
   if (form.known) {
     p = createLead(Object.assign({ source: form.name }, d, { projectName: `${d.name || 'Someone'}: ${form.name}` }), { via: form.name, pipe: form.pipe, silent: true, home: !form.pipe }); p.notLead = true; p.firstResponseAt = p.created; formExtras(p, form, answers, d);
-    S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers }); if (!opt.quiet) emit('lead.again', p, { form: form.name, known: true }); return p;
+    S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers }); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form), known: true }); return p;
   }
   // Somebody who is already an open lead, however old, or who booked a call before filling this in: their answers go on that lead.
   // Two different people asking about two different dates from one address (a planner, say) stay two leads. With "one lead per person" off, only a call joins them.
@@ -992,8 +1041,8 @@ function submitLeadForm(form, answers, opt = {}) {
   }
   if (p) {
     const booked = callAhead(p) && !S.formSends.some(s => s.projectId === p.id); fillLead(p, Object.assign({ viaForm: true }, d)); wakeLead(p, `they sent "${form.name}"`); log(p, 'form', `Answered "${form.name}"`);
-    if (!booked && Date.now() - new Date(p.created).getTime() > 6 * 36e5) { p.againAt = nowISO(); if (!opt.quiet) emit('lead.again', p, { form: form.name }); }
-  } else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, pipe: form.pipe });
+    if (!booked && Date.now() - new Date(p.created).getTime() > 6 * 36e5) { p.againAt = nowISO(); if (!opt.quiet) emit('lead.again', p, { form: form.name, label: formLabel(form) }); }
+  } else p = createLead(Object.assign({ source: 'Website form' }, d), { via: form.name, form: formLabel(form), pipe: form.pipe });
   formExtras(p, form, answers, d);
   S.formSends.push({ id: uid('fs'), formId: form.id, projectId: p.id, status: 'submitted', sentAt: nowISO(), submittedAt: nowISO(), answers });
   return p;
@@ -1054,10 +1103,11 @@ async function deliverGmail(msg) {
   catch (e) { msg.status = 'failed'; msg.error = gmailErrorText(e); }
   return msg;
 }
-function receiveMessage(p, body) {
+// by: someone with full access who wrote it on their own link. It shows on the shared page like anything the client writes.
+function receiveMessage(p, body, by) {
   const c = contactOf(p);
-  S.messages.push({ id: uid('m'), projectId: p.id, dir: 'in', to: S.settings.studio.email, from: c.email, subject: 'Message from ' + coupleName(c), body, ts: nowISO(), status: 'received', read: false });
-  log(p, 'email', 'New message from client');
+  S.messages.push({ id: uid('m'), projectId: p.id, dir: 'in', to: S.settings.studio.email, from: (by && by.email) || c.email, subject: 'Message from ' + (by ? by.name : coupleName(c)), body, ts: nowISO(), status: 'received', read: false, ...(by ? { by: by.id } : {}) });
+  log(p, 'email', 'New message from ' + (by ? by.name : 'client'));
 }
 
 /* ---------- tasks ---------- */
@@ -1492,6 +1542,7 @@ function tick(force) {
   let changed = false; const td = today();
   if (ensureStages()) changed = true;
   if (ensureTypes()) changed = true;
+  if (ensureTitles()) changed = true;
   if (S.projects.some(p => p.status === 'active' && p.portalToken && !p.slugs)) { S.projects.forEach(p => { if (p.status === 'active' && p.portalToken && !p.slugs) setPortalName(p, slugFor(p), true); }); changed = true; }   // everyone's link gets their names; the plain one keeps working
   if (!(S.settings.mails || {}).v) { mailCfg(); changed = true; }
   if (schedFlows()) changed = true;
@@ -1538,7 +1589,7 @@ function tick(force) {
   for (const inv of S.invoices.slice()) {
     const r = inv.recur, p = proj(inv.projectId); if (off || !r || !r.next || r.next > td || inv.status === 'draft' || !p || p.status !== 'active' || awayInv(p, inv)) continue;
     const n = newInvoice(p, { title: r.title || inv.title, items: clone(r.items || inv.items), discount: inv.discount && !r.items ? clone(inv.discount) : null, taxRate: inv.taxRate, notes: inv.notes });
-    n.schedule = [{ id: uid('pp'), label: 'Payment', amount: invTotals(n).total, due: addDays(td, 7), paidAt: null, method: '' }]; n.recurFrom = inv.id; n.payLink = inv.payLink || '';
+    n.schedule = [{ id: uid('pp'), label: 'Payment', amount: invTotals(n).total, due: addDays(td, 7), paidAt: null, method: '' }]; n.recurFrom = inv.id; n.payLink = inv.payLink || ''; if (inv.noCard) n.noCard = true;
     sendInvoice(n); r.next = addMonths(r.next, Number(r.months) || 1); emit('invoice.sent', p, { invoice: n.number, total: invTotals(n).total });
     const tpl = S.emailTpls.find(t => t.key === 'invoice'), x = { 'invoice.number': n.number, 'payment.amount': money(invTotals(n).total), 'payment.due': fmtD(n.schedule[0].due) }; Object.assign(x, fileFields({ kind: 'invoice', id: n.id }, fill('{{portal.link}}', p)));
     if (tpl) sendEmail(p, { subject: fill(tpl.subject, p, x), body: fill(tpl.body, p, x) }, { auto: true, ask: true, why: 'A repeating invoice came due' });

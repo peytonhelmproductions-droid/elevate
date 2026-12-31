@@ -1494,3 +1494,81 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 - **Any AI, not one.** Buttons never name an assistant until the owner has picked one (`settings.meta.ai`, `aiName`, `aiOpen`, `aiPick` in ui.js) or only one is connected.
   Each assistant has its own row under Integrations (`CN_AI` in connections.js). What an assistant does is logged under its own name (`a.app` in `mcpCall`). New words on a screen say "your AI".
   The step type is still stored as `claude`, and the tool is still `list_jobs_for_claude`, so saved workflows and connected assistants keep working.
+
+## 3.25.0
+
+- **Card off for one invoice.** `inv.noCard` (the switch under "How they can pay", `invPayBox` in views-b.js). Always ask `invNoCard(inv)` (engine.js), never the field: `autopayMust` wins over it.
+  It hides card, PayPal and Square in `payBlock`, `payable` refuses the checkout, `autopayDue` skips it, and `cardParts` leaves it out of saving a card. Copies of a repeating invoice keep it.
+  Older invoices have no such field, so they still take cards, also when they have their own link.
+- **Workflows on a lead's page.** `leadRuns` (views-a.js) shows whatever is running without opening anything. `run.stop` is the one way to stop a workflow for one person, with Undo; the Workflows page uses it too.
+- **What an outside form brings.** `formTrack` (auto.js) reads ad tracking from any shape of webhook, by name or out of a page address, into `p.tracking`; those lines are left out of the notes.
+  `formSource` turns the answer to "How did you find me" into `p.source`. The owner can name the question (`settings.formSource`; `-` means none). `meta.formIn.qs` keeps the questions only, never answers.
+- **Boards.** A card held near a board's edge scrolls it (views-a.js, for every `.kanban` and `.pboard`). "See all columns" on Instagram is `igFit`, kept on the device, not in the studio's settings.
+
+## 3.26.0
+
+- **Form results by any days.** `fbStatsPick` and `fbsRange` (formbuilder.js); `/api/formstats` takes `from` and `to`, both included (`days` still works). A ready-made time frame is remembered on the device, picked dates are not.
+- **Counts are filed under the studio's own day** (`studioDay` in worker.js). Before this version they were filed under the UTC day, and those older counts cannot be split again.
+- Counts are kept for ten years, so All time means it.
+
+## 3.26.2
+
+- **The back link on a lead or a call** is `wayBack(other)` (ui.js), never a fixed link. `WAY.from` holds where each was opened from, `WAY.pos` how far each page was scrolled; both live in this tab only (sessionStorage).
+  `go(to, { keep: true })` goes back without changing where the page was opened from. Previous and Next pass `walk`, so the whole walk still goes back to its list.
+- **Pages a client or visitor opens never load the whole studio.** Use `seeStudio(sid, base, SEE.x, fn)` (worker.js) for anything that only reads; `withStudio` is for work that saves. When such a page starts reading another list, add it to `SEE`, or it will look empty there.
+  A published website is also kept in memory against the versions of its lists (`siteLook`), so a published change shows on the next visit.
+
+## 3.27.0
+
+- **No locked pipelines.** New studios are unlocked at sign-up (`stdUnlock` in `seedStudio` and `starterSetup`). `meta.unlocked` means the stages are the studio's own; `pipeAdopt` (run by `ensureStages`) then gives any lead without a pipeline one, so Main and Booked never come back. Older studios see Main and Booked until they press Make it mine (`pipe.mine`), with Undo.
+- **Deleting a pipeline** (`pipe.del`, `pdelGo`) asks where each stage's people go, moves its forms, and never deletes the last one. `stgSnap`/`stgBack` now also hold each lead's and form's pipeline.
+- **Tab order** is the order of `settings.pipelines`; change it only through `pipeOrder`, which first writes down where new leads start.
+- **The database can be on another continent** (Peyton's own is in Asia Pacific), so every query can cost 200 ms or more. Ask as few times as possible, in one `qAll`. Local tests hide this.
+- **Website pages and pictures at the edge** (`edgeServe`, worker.js), on a studio's own domain only. A page is kept only when site.js marks it (`X-Site-Page`), and a save writes a new mark (`edgeMark`). Never mark a page that holds anything private.
+
+## 3.27.1
+
+- **Where the database is.** `/api/status/db` times a one-word question and reads the region from D1's own answer (`served_by_region`); Status shows it (`dbRow`). Over 90 ms counts as far away.
+- Cloudflare fixes the region when the database is made. The one-click install has a "Database location hint" menu, and the install page (docs/index.html) suggests a choice from the visitor's time zone. `wrangler.jsonc` has no setting for it. The region list is in both status.js and docs/index.html: change them together.
+
+## 3.28.0
+
+- **People with access** (`p.guests`, `guestsCard` in views-b.js, `addGuest` and friends in engine.js). A planner or a parent has a link of their own and sees what is ticked: `plan` (date, place, timeline, shared files) and `money` (invoices, which they can also pay).
+  They are never payers or signers (full access is the exception, see 3.30.0), so nothing that looks for those finds them. Every rule is on the server in src/ctx-extra.js: `guestSlice` names each thing they get, `fileReach` the files, `payable` and `portalOp` the paying. Anything not named is refused; keep it that way.
+  Pages know them by `settings.guest` (with `payerView` also set, which hides what is the client's own). `?look=1` opens their page without counting as opened. Emails to them carry `py`, so `notTheirs` keeps them off the clients' page.
+  The Day-of page (`/v/`) is still there: one shared link with a message board. The link of a payer (`p.payers`) is for someone who signs a payment agreement.
+- **An invoice without a package is called "Services".** `ensureTitles` renames the old "Photography services" ones. The payment block makes no promise that anything is secure; it says where the button goes.
+
+## 3.28.1
+
+- **Leaving a window by accident** goes through `modalLeave` (ui.js): a click outside, Escape and Back. It asks when something typed in a form is not saved (`LEAVE_W.typed`). The Close button and a finished save use `closeModal`. A click counts as outside only when the press began and ended there, so highlighting text never closes a window. Any new pop-up with its own background needs the same rule (`outside` in gallery.js).
+- **The email that goes with a document** is kept as a draft too (`drDocKeep`, `drDocBack` in drafts.js), one per document. `drHolds` says when a draft has it, so nothing is asked.
+
+## 3.28.2
+
+- **Nothing is laid over the page in the builder.** The section bar (`.sb-tools`) is gone on purpose; do not bring it back. Up, Down, Copy and Hide are `cvSecRow`, first in the panel of a picked section.
+- **A change made on the page ends with `cvDone`** (or `sbKeep`): that saves it and closes the Undo step. `sbMark(1)` alone only marks the start. `cvDirty` makes the section draw again, so the screen never keeps something the draft does not have.
+- **The builder's panels wait while the mouse button is down** (`CV_DOWN`), or the button being pressed is replaced before the press ends and nothing happens.
+- **Anything that takes time to arrive** (an upload) finds its place with `sbPin(path)`, never with the path itself: pieces move, pages change, Undo replaces the draft.
+- The phone layout of the app ends at 900px. The folded menu starts at 901px. Keep the two together.
+
+## 3.29.0
+
+- **Two kinds of amounts.** What a client owes, paid or gets back is always the full amount (`invTotals`, `projMoney().total/paid/balance`, `payments()[].amount`). What the studio's own numbers show leaves out invoice lines with `noCount` ("Don't count in my numbers"): `projMoney().count`, `payments()[].count`, and the paid lines of `moneyLines()`. A new report, goal or booked value uses `count`. Tax exports (`rep.export`, `qbRows`) use `amount`.
+- `partCut(inv, part, back)` is the left-out part of one payment or refund. It is rounded along the schedule, so the parts add up to `invCut(inv)`. Late fees always count.
+- **The mark is private.** Every client copy of an invoice or add-on goes through `noMark` (ctx-extra.js). A new way to show an invoice to a client needs it too.
+- An add-on carries `noCount` to the lines made from it (`finalItems`, `selectProposal`, `invoice.addfrom`). Changing the add-on does not change invoices that exist.
+- **Only the email being written clears its draft** (`DR_OWN` in drafts.js). A contract, an invoice or an email to many leaves it alone.
+
+## 3.30.0
+
+- **Full access** (`sees` holds `all`; `guestFull`, `fullGuests`): a second main client with a link of their own. `projectByToken` answers for their link, so everything the client can do works there. `fullByToken(token)` says it was them: use it wherever a name or an email is written down (paidBy, the audit trail, a message's `by`, a booking, Stripe's receipt).
+- **Their page never holds the client's own link**: `portalToken` is theirs, and `portalSlice` swaps the client's link in old emails. Anything new sent to the page that can hold a link needs the same, or removing them would not close everything.
+- The password on the client's page is not asked for on their link, as with everyone in `p.guests`.
+- **A document goes out with the link of whoever is in the To box** (`guestByMail`). `docWho` picks who it starts with; `p.docsTo` remembers the last choice. Such an email is marked `py`, so it never shows on the page.
+- They sign as `role: 'other'` with no `py`. `signWho` can be `g:<guest id>`.
+- Automatic emails (reminders, receipts) still go to the client only.
+
+## 3.31.0
+
+- **An alert about a lead names its form**: `formLabel(form)` (what was typed in `form.alertAs`, or the form's name without brackets) goes along on `lead.created` as `form` and on `lead.again` as `label`. `leadWords` puts "lead" after it once. Leads from anywhere else keep "New lead", with where they came from in the body.
