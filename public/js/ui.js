@@ -135,13 +135,16 @@ function formVals(f) {
 /* ---------- toast + modal ---------- */
 /* A win: a lead just became a client. The best moment in the owner's week gets more than a grey toast: the stage, the name and
    the amount, which counts up, and the card on the board lights for a moment. With reduced motion it simply appears. */
-function win(p, label, amount) {
+function win(p, label, amount, more = {}) {
   if (typeof document === 'undefined') return; const amt = Math.round(amount || projMoney(p).count || p.estValue || 0), calm = window.matchMedia && matchMedia('(prefers-reduced-motion:reduce)').matches;
   const t = document.createElement('div'); t.className = 'win'; t.setAttribute('role', 'status');
   const k = document.createElement('span'); k.className = 'win-k'; k.textContent = label || stage(p.stage).name; const n = document.createElement('b'); n.className = 'win-n'; n.textContent = coupleName(contactOf(p)); t.append(k, n);
   if (amt > 0) { const v = document.createElement('span'); v.className = 'win-v'; v.textContent = money(calm ? amt : 0); t.appendChild(v);
     if (!calm) { const t0 = performance.now(), run = now => { const f = Math.min(1, (now - t0) / 900), e = 1 - Math.pow(1 - f, 3); v.textContent = money(Math.round(amt * e)); if (f < 1 && t.isConnected) requestAnimationFrame(run); }; requestAnimationFrame(run); } }
-  $('#toasts').appendChild(t); setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 400); }, 4200);
+  // Closed and passed on to another pipeline: say where they went, with a way to go there and a way back.
+  if (more.undo) { const pl = (S.settings.pipelines || []).find(x => x.id === more.to), r = document.createElement('div'); r.className = 'win-go'; if (pl) { const s = document.createElement('span'); s.textContent = `Also in ${pl.name} now: ${stage(p.stage).name}`; r.appendChild(s); }
+    const add = (text, run) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.addEventListener('click', () => { t.remove(); run(); }); r.appendChild(b); }; if (pl) add('View', () => { S.settings.meta.pipe = pl.id; save(); go('pipeline'); }); add('Undo', more.undo); t.appendChild(r); }
+  $('#toasts').appendChild(t); setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 400); }, more.undo ? 9000 : 4200);
   setTimeout(() => { const c = document.querySelector('.kcard[data-id="' + p.id + '"]'); if (c) { c.classList.add('just-won'); setTimeout(() => c.classList.remove('just-won'), 1800); } }, 60);
 }
 // An old "that did not work" must not sit beside good news: anything that works clears it.
@@ -383,7 +386,7 @@ function render() {
   c.innerHTML = (html.includes('<!--subnav-->') ? html.replace('<!--subnav-->', top) : top + html) + (CREDIT.text ? `<div class="foot-credit">${/^https:\/\//.test(CREDIT.url) ? `<a href="${esc(CREDIT.url)}" target="_blank" rel="noopener">${esc(CREDIT.text)}</a>` : esc(CREDIT.text)}</div>` : ''); c.scrollTop = keep;
   // Rows that scroll sideways on a phone always show where you are.
   c.querySelectorAll('.subnav,.subviews,.tabs,.tab-sub,.seg').forEach(r => { const x = r.querySelector('.on'); if (x && r.scrollWidth > r.clientWidth + 4) r.scrollLeft = x.offsetLeft - r.offsetLeft - (r.clientWidth - x.offsetWidth) / 2; });
-  const on = c.querySelector('.tracker .on'); if (on) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - (on.parentNode.clientWidth - on.offsetWidth) / 2; wideBack(c, wide0.filter(x => !/\btabs\b/.test(x[2])));
+  wideBack(c, wide0.filter(x => !/\btabs\b/.test(x[2])));
   if (V.route === 'form-edit' && typeof fbPreview === 'function') { fbPreview(); const side1 = document.querySelector('.fbx .fb-side'); if (side1 && sideKeep && sideKeep[0] === (FBX.tab || '') && sideKeep[1]) side1.scrollTop = sideKeep[1]; }
   if (V.route === 'workflow-edit' && typeof wfcAfter === 'function') wfcAfter();
   if (typeof homeAfter === 'function') homeAfter();
@@ -399,7 +402,7 @@ function commit() { tick(); save(); render(); }
 document.addEventListener('click', e => {
   if (e.target.id === 'modal-ask') return LEAVE_W.down === e.target ? ACT['modal.keep']() : undefined;
   if (e.target.id === 'modal-root') { if (LEAVE_W.down === e.target && (!LEAVE_W.up || LEAVE_W.up === e.target)) modalLeave(); return; }
-  const el = e.target.closest('[data-act]'); if (!el) { $('#search-pop')?.classList.add('hide'); return; }
+  const el = e.target.closest('[data-act]'); if (!el) { if (!e.target.closest('.search')) $('#search-pop')?.classList.add('hide'); return; }
   if ((el.tagName === 'A' && !el.hasAttribute('data-out')) || e.target.closest('a[href^="#"]')) e.preventDefault();   // a button inside a linked card must not also follow the link
   const inner = e.target.closest('input,select,textarea,label,a[target]'); if (inner && inner !== el && el.contains(inner)) return;
   const fn = ACT[el.dataset.act]; if (fn) undoable(el.dataset.act, el, () => busyWhile(el, fn(el.dataset, el, e)));
@@ -407,13 +410,17 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => { const f = e.target.closest('form[data-form]'); if (!f) return; e.preventDefault(); const fn = FORM[f.dataset.form]; if (!fn) return; LEAVE_W.saving = true; let r; try { r = fn(formVals(f), f, e.submitter); } finally { Promise.resolve(r).catch(() => { }).then(() => { LEAVE_W.saving = false; }); } busyWhile(e.submitter, r); });
 document.addEventListener('change', e => { const el = e.target.closest('[data-chg]'); if (el && CHG[el.dataset.chg]) CHG[el.dataset.chg](el.type === 'checkbox' ? el.checked : el.value, el.dataset, el); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.isComposing) { modalLeave(); $('#search-pop')?.classList.add('hide'); } });
-document.addEventListener('input', e => {
-  if (e.target.id !== 'search') return;
-  const q = e.target.value.trim().toLowerCase(), pop = $('#search-pop');
-  if (q.length < 2) return searchStart();
+// The letters always show at once; the results follow when the typing pauses. Enter and the arrows never wait for that.
+let FIND_T = 0;
+function searchNow() {
+  clearTimeout(FIND_T); FIND_T = 0; const box = $('#search'), pop = $('#search-pop'); if (!box || !pop) return; const q = box.value.trim().toLowerCase(); if (q.length < 2) return searchStart();
   pop.innerHTML = (typeof findAll === 'function' ? findAll(q) : cmdMatch(q) + searchAll(q)) || '<div class="empty">Nothing matches that. Try a client\'s name, or one or two words such as "invoice", "domain" or "reminders". <button type="button" class="btn sm" data-act="go" data-to="features">See everything Elevate can do</button></div>';
-  pop.classList.remove('hide');
-});
+  if (document.activeElement === box) pop.classList.remove('hide');
+}
+document.addEventListener('input', e => { if (e.target.id !== 'search') return; clearTimeout(FIND_T); FIND_T = setTimeout(searchNow, 110); });
+// Something was picked from the list: it has done its job, so it closes and the box is empty for the next search.
+document.addEventListener('click', e => { if (!(e.target.closest && e.target.closest('#search-pop [data-act]'))) return; clearTimeout(FIND_T); FIND_T = 0; const box = $('#search'), pop = $('#search-pop'); if (box) { box.value = ''; if (document.activeElement === box) box.blur(); } if (pop) pop.classList.add('hide'); });
+document.addEventListener('keydown', e => { if (FIND_T && e.target.id === 'search' && ['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) searchNow(); });
 /* The search box is also a command bar: type a page ("invoices") or a job ("new lead") and press Enter. With nothing typed it shows
    a few things to try, so people can see what it does without being told. Ctrl K (Cmd K on a Mac) or / opens it from anywhere. */
 function cmdList() {
@@ -511,10 +518,26 @@ function undoable(act, el, run) {
   UNDO_IN = true;
   let out; try { out = run(); } finally { UNDO_IN = false; } if (out && typeof out.then === 'function') return out;
   let after = ''; try { after = JSON.stringify(KEYS.map(k => S[k])); } catch (e) { return out; }
-  if (after !== before && !$('#modal-root .modal')) toastUndo('Removed.', () => { const was = JSON.parse(before); KEYS.forEach((k, i) => { S[k] = was[i]; }); commit(); toast('Brought back'); });
+  if (after !== before && !$('#modal-root .modal')) toastUndo('Removed.', () => { const was = JSON.parse(before), then = JSON.parse(after); KEYS.forEach((k, i) => { S[k] = undoPart(was[i], then[i], S[k]); }); commit(); toast('Brought back'); });
   return out;
 }
-function toastUndo(text, undo) { const t = document.createElement('div'); t.className = 'toast undo'; t.setAttribute('role', 'status'); const s = document.createElement('span'); s.textContent = text; const b = document.createElement('button'); b.type = 'button'; b.className = 'toast-undo'; b.textContent = 'Undo'; b.addEventListener('click', () => { t.remove(); undo(); }); t.append(s, b); $('#toasts').appendChild(t); setTimeout(() => t.remove(), 8000); }
+/* Undo puts back what that one action changed and nothing else: what was done since (here, or by somebody else) stays.
+   was: before it, then: right after it, now: how things are when Undo is pressed. */
+function undoPart(was, then, now) {
+  const js = JSON.stringify, w = js(was), t = js(then); if (w === t) return now; if (js(now) === t) return was;
+  if ([was, then, now].every(isRecList)) {
+    const by = l => new Map(l.map(x => [x.id, x])), W = by(was), T = by(then), N = by(now), out = now.filter(x => W.has(x.id) || !T.has(x.id)).map(x => (W.has(x.id) && T.has(x.id) ? undoPart(W.get(x.id), T.get(x.id), x) : x));
+    was.forEach((x, i) => { if (T.has(x.id) || N.has(x.id)) return; let at = -1; for (let k = i - 1; k >= 0 && at < 0; k--) at = out.findIndex(y => y.id === was[k].id); out.splice(at + 1, 0, x); }); return out;
+  }
+  if ([was, then, now].every(isPlainObj)) { const out = Object.assign({}, now); new Set(Object.keys(was).concat(Object.keys(then))).forEach(k => { if (js(was[k]) === js(then[k])) return; const v = undoPart(was[k], then[k], now[k]); if (v === undefined) delete out[k]; else out[k] = v; }); return out; }
+  if ([was, then, now].every(Array.isArray)) return now.concat(was.filter(x => !then.some(y => js(y) === js(x)) && !now.some(y => js(y) === js(x))));
+  return now === undefined ? was : now;
+}
+// The files that went with an email, each one press away. On a client's page they open with that email's own key.
+const attSent = m => ((m.files || []).length ? `<div class="att-l">${m.files.map(f => { const pub = document.body.classList.contains('public'), u = !pub ? '/api/files/' + encodeURIComponent(f.id) : m.fk && KEYSID(m) ? `/api/public/mailfile/${KEYSID(m)}/${encodeURIComponent(m.id)}/${m.fk}/${encodeURIComponent(f.id)}` : ''; return u ? `<a class="att-f" href="${u}" download><b>${esc(f.name)}</b></a>` : `<span class="att-f"><b>${esc(f.name)}</b></span>`; }).join('')}</div>` : '');
+const KEYSID = () => ((((S.projects || [])[0] || {}).portalToken || '').split('.')[0] || '');
+// One box at a time, in the middle at the bottom. A new one takes the place of the last.
+function toastUndo(text, undo) { document.querySelectorAll('.toast.undo').forEach(x => x.remove()); const t = document.createElement('div'); t.className = 'toast undo'; t.setAttribute('role', 'status'); const s = document.createElement('span'); s.textContent = text; const b = document.createElement('button'); b.type = 'button'; b.className = 'toast-undo'; b.textContent = 'Undo'; b.addEventListener('click', () => { t.remove(); undo(); }); const x = document.createElement('button'); x.type = 'button'; x.className = 'toast-x'; x.setAttribute('aria-label', 'Close'); x.textContent = '✕'; x.addEventListener('click', () => t.remove()); t.append(s, b, x); document.body.appendChild(t); let left = setTimeout(() => t.remove(), 5000); const hold = () => clearTimeout(left), go = () => { hold(); left = setTimeout(() => t.remove(), 2500); }; t.addEventListener('pointerenter', hold); t.addEventListener('focusin', hold); t.addEventListener('pointerleave', go); t.addEventListener('focusout', go); }
 
 /* ---------- email editor ----------
    A box you type in with Bold, Italic, Underline, Quote, Link and Image. What it saves is the plain markup emailHtml reads
@@ -524,7 +547,7 @@ const RT_DOC = [['bold', '<b>B</b>', 'Bold'], ['italic', '<i>I</i>', 'Italic'], 
 const RT_MINI = [['bold', '<b>B</b>', 'Bold'], ['italic', '<i>I</i>', 'Italic'], ['underline', '<u>U</u>', 'Underline'], ['blk', 'Heading', 'Small heading', 'h3'], ['list', '&bull; List', 'Bulleted list']];
 // Details that fill in by themselves ("smart fields") show in an editor as a named chip, never as {{code}}. The saved text still
 // holds the code, so nothing about sending changes: mfHtml draws the chips, rtText writes the code back.
-const MF_NAME = { 'portal.password': 'Their password', 'client.fullNames': 'Full names of both clients', 'client.firstName': "Client's first name", 'client.lastName': "Client's last name", 'partner.lastName': "Partner's last name", 'client.address': 'Mailing address', 'client.email': "Client's email", 'client.phone': "Client's phone", 'delivery.date': 'Next delivery date', 'appt.name': 'Name of their booking', 'appt.when': 'When their booking is', 'appt.where': 'Where their booking is', 'appt.change': 'Link to change the booking', 'send.link': 'The link being sent', 'file.words': 'Words that match the file', 'file.link': 'The file being sent', 'sample.work': 'Links to your work', 'client.name': "Client's full name", 'partner.firstName': "Partner's first name", 'partner.name': "Partner's full name", 'partner.email': "Partner's email", 'client.names': 'Both names', 'event.date': 'Event date', 'event.venue': 'Location', 'date.check': 'Is the date open', 'studio.name': 'Your studio name', 'studio.owner': 'Your name', 'studio.email': 'Your email', 'studio.phone': 'Your phone', 'package.name': 'Package name', 'package.price': 'Package price', 'package.details': 'What the package includes', 'package.addons': 'Add-ons and extras', 'invoice.items': 'Every line on the invoice', 'invoice.total': 'Invoice total', 'invoice.balance': 'Balance left', 'invoice.nextDue': 'Next payment date', 'invoice.nextAmount': 'Next payment amount', 'payment.schedule': 'Payment schedule', 'portal.link': 'Their private link', 'scheduler.link': 'Your booking link', today: "Today's date" };
+const MF_NAME = { 'portal.password': 'Their password', 'client.fullNames': 'Full names of both clients', 'client.firstName': "Client's first name", 'client.lastName': "Client's last name", 'partner.lastName': "Partner's last name", 'client.address': 'Mailing address', 'client.email': "Client's email", 'client.phone': "Client's phone", 'delivery.date': 'Next delivery date', 'appt.name': 'Name of their booking', 'appt.when': 'When their booking is', 'appt.where': 'Where their booking is', 'appt.change': 'Link to change the booking', 'appt.calendar': 'Add it to their calendar', 'form.link': 'Their questionnaire', 'send.link': 'The link being sent', 'file.words': 'Words that match the file', 'file.link': 'The file being sent', 'sample.work': 'Links to your work', 'client.name': "Client's full name", 'partner.firstName': "Partner's first name", 'partner.name': "Partner's full name", 'partner.email': "Partner's email", 'client.names': 'Both names', 'event.date': 'Event date', 'event.venue': 'Location', 'date.check': 'Is the date open', 'studio.name': 'Your studio name', 'studio.owner': 'Your name', 'studio.email': 'Your email', 'studio.phone': 'Your phone', 'package.name': 'Package name', 'package.price': 'Package price', 'package.details': 'What the package includes', 'package.addons': 'Add-ons and extras', 'invoice.items': 'Every line on the invoice', 'invoice.total': 'Invoice total', 'invoice.balance': 'Balance left', 'invoice.nextDue': 'Next payment date', 'invoice.nextAmount': 'Next payment amount', 'payment.schedule': 'Payment schedule', 'portal.link': 'Their private link', 'scheduler.link': 'Your booking link', today: "Today's date" };
 // Text with smart fields shown as their plain names, never as {{codes}}: for anywhere a step or template is only being read.
 const dynName = k => { let m = /^event\.(before|after)\.(\d+)\.(days|weeks|months)$/.exec(k); if (m) return `${m[2]} ${m[2] === '1' ? m[3].slice(0, -1) : m[3]} ${m[1]} the event`; m = /^(?:payment\.(\d+|final)|(retainer))\.(amount|due|percent|name)$/.exec(k); if (m) return `${m[2] ? 'Retainer' : m[1] === 'final' ? 'Final payment' : 'Payment ' + m[1]} ${{ amount: 'amount', due: 'due date', percent: 'percent', name: 'name' }[m[3]]}`; if (/^sign\.here/.test(k)) return k === 'sign.here' ? 'Sign here: everyone' : k === 'sign.here.client' ? 'Sign here: main client' : 'Sign here: partner'; m = /^sign\.(\w+)$/.exec(k); if (m) return (typeof SIGN_NAME === 'object' && SIGN_NAME[m[1]]) || ''; m = /^my\.(\w+)$/.exec(k); if (m) { const has = x => (x.blanks || []).find(y => y.id === m[1]), b = (typeof BLK === 'object' && BLK.find(y => y.id === m[1])) || S.contractTpls.map(has).find(Boolean) || S.contracts.map(has).find(Boolean); return b ? b.name || 'Blank' : ''; } return ''; };
 const mfName = k => MF_NAME[k] || dynName(k) || (/^field\./.test(k) ? (ownFields().find(f => 'field.' + f.id === k) || {}).label : '') || '';
@@ -556,14 +579,14 @@ const rtUse = (el, how) => { const box = el.closest('.rt'), v = el.value; if (!v
 document.addEventListener('change', e => { const h = e.target.dataset && e.target.dataset.rtSel; if (h && h !== 'color') rtUse(e.target, h); });
 document.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.rtSel === 'color') { e.stopPropagation(); rtUse(e.target, 'color'); } });
 // Where a button in an email can go.
-const mailBtnTo = () => [['{{file.link}}', 'The file being sent'], ['{{portal.link}}', 'Their private page'], ['{{scheduler.link}}', 'My booking page']].concat(calBooking() ? [] : (S.settings.sessionTypes || []).filter(t => !t.off && t.slug).map(t => ['{{scheduler.link}}/' + t.slug, 'Book: ' + t.name]), [['{{portal.link}}#form', 'Their questionnaire'], ['', 'A web address']]);
+const mailBtnTo = () => [['{{file.link}}', 'The file being sent'], ['{{portal.link}}', 'Their private page'], ['{{scheduler.link}}', 'My booking page']].concat(calBooking() ? [] : (S.settings.sessionTypes || []).filter(t => !t.off && t.slug).map(t => ['{{scheduler.link}}/' + t.slug, 'Book: ' + t.name]), [['{{form.link}}', 'Their questionnaire'], ['{{appt.where}}', 'Join their video call'], ['{{appt.calendar}}', 'Add their booking to a calendar'], ['{{appt.change}}', 'Change or cancel their booking'], ['', 'A web address']]);
 document.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.k === 'to' && e.target.closest('.rt-btnrow')) { const u = e.target.closest('.rt-btnrow').querySelector('[data-k=u]'); u.hidden = !!e.target.value; if (!u.hidden) u.focus(); } });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.closest('.rt-btnrow')) { e.preventDefault(); e.target.closest('.rt-btnrow').querySelector('[data-rt-do=btnok]').click(); } });
 // The studio's own colors, for a button: the ones saved as its brand, each once.
 const btnSwatches = () => { const b = brandNow(), z = ((S.settings || {}).custom || {}).brand || {}, l = [b.accent, z.accent].concat(Object.values(b.colors || {}), Object.values(z.colors || {}), b.palette || [], z.palette || []).map(x => hexOf(typeof x === 'string' ? x.trim() : '').toLowerCase()).filter(Boolean); return [...new Set(l)].slice(0, 10); };
 // The row that makes or changes a button. box._b holds its size and color while the row is open.
 function btnRow(box, a) {
-  const row = box.querySelector('.rt-btnrow'); if (!row) return; const g = k => row.querySelector(`[data-k=${k}]`), href = a ? a.getAttribute('href') || '' : '{{portal.link}}', to = g('to'), smart = a && !!a.querySelector('.mf'); box._btn = a || null; box._b = { col: a ? String(a.dataset.btn || '').toLowerCase() : '', sz: a ? a.dataset.sz || 'l' : 'm' }; row.hidden = false;
+  const row = box.querySelector('.rt-btnrow'); if (!row) return; const g = k => row.querySelector(`[data-k=${k}]`), href = a ? (a.getAttribute('href') || '').replace(/^\{\{portal\.link\}\}#form$/, '{{form.link}}') : '{{portal.link}}', to = g('to'), smart = a && !!a.querySelector('.mf'); box._btn = a || null; box._b = { col: a ? String(a.dataset.btn || '').toLowerCase() : '', sz: a ? a.dataset.sz || 'l' : 'm' }; row.hidden = false;
   if (!a && box.closest('#doc-send')) to.value = '{{file.link}}'; else to.value = [...to.options].some(o => o.value === href) ? href : ''; g('w').value = a && !smart ? a.textContent.trim() : ''; g('u').hidden = !!to.value; g('u').value = to.value ? '' : href; btnHint(row);
   row.querySelector('[data-rt-do=btnrm]').hidden = !a; row.querySelector('[data-rt-do=btnok]').textContent = a ? 'Save the button' : 'Add the button'; btnLook(box); if (!a) g('w').focus();
 }
@@ -688,13 +711,22 @@ const renderBase = render; render = function () { const r = renderBase.apply(thi
 
 /* ---------- search: everything in the CRM ----------
    People and projects first, then what was said (emails, texts, notes), then documents, tasks, stages and pages. */
+// What each lead and contact can be found by, put together once and used while somebody types.
+let HAY = { at: 0 };
+function hayNow() {
+  if (HAY.p === S.projects && HAY.c === S.contacts && HAY.n === S.projects.length + '|' + S.contacts.length && Date.now() - HAY.at < 5000) return HAY;
+  const cf = typeof czFields === 'function' ? czFields().map(f => f.id) : [], low = l => l.filter(Boolean).join(' ').toLowerCase(), used = new Set(S.projects.map(p => p.contactId));
+  HAY = { at: Date.now(), p: S.projects, c: S.contacts, n: S.projects.length + '|' + S.contacts.length, leads: S.projects.map(p => { const c = contactOf(p); return low([p.name, p.venue, p.city, p.source, p.referrer, p.notes, c.name, c.partnerName, c.email, c.phone].concat(cf.map(k => cfVal(p, k)))); }), people: S.contacts.map(c => (used.has(c.id) ? '' : low([c.name, c.partnerName, c.email, c.phone]))) };
+  return HAY;
+}
 function searchAll(q) {
+  const H = hayNow(), firstN = (list, hay, n) => { const l = []; for (let i = 0; i < list.length && l.length < n; i++) if (hay[i] && hay[i].includes(q)) l.push(list[i]); return l; };
   const has = (...xs) => xs.filter(Boolean).join(' ').toLowerCase().includes(q), out = [], cut = (t, n = 70) => { t = String(t || '').replace(/\s+/g, ' ').trim(); const i = t.toLowerCase().indexOf(q); return i > 30 ? '…' + t.slice(i - 20, i - 20 + n) : t.slice(0, n); };
   const add = (kind, title, sub, to, tab) => out.push(`<button data-act="go" data-to="${to}"${tab ? ` data-tab="${tab}"` : ''}><span><b>${esc(title)}</b><br><span class="small muted">${esc(sub || '')}</span></span><span class="small muted nowrap">${kind}</span></button>`);
   const who = p => { const c = contactOf(p) || {}, n = String(c.name ? coupleName(c) : '').trim(); return n && !String(p.name || '').toLowerCase().includes(n.toLowerCase()) && !String(p.name || '').toLowerCase().includes(String(c.name).toLowerCase()) ? n : ''; };   // the person, when the lead is named after a business
   const pn = id => { const p = proj(id); return p ? p.name + (who(p) ? ' (' + who(p) + ')' : '') : ''; }, lim = (list, n) => list.slice(0, n);
-  lim(S.projects.filter(p => { const c = contactOf(p); return has(p.name, p.venue, p.city, p.source, p.referrer, p.notes, c.name, c.partnerName, c.email, c.phone, (typeof czFields === 'function' ? czFields().map(f => cfVal(p, f.id)).join(' ') : '')); }), 6).forEach(p => add(p.status === 'lost' ? 'Lost' : p.bookedAt ? 'Client' : 'Lead', projLabel(p), [who(p), stage(p.stage).name, p.venue, contactOf(p).email].filter(Boolean).join(' · '), 'project-' + p.id));
-  lim(S.contacts.filter(c => has(c.name, c.partnerName, c.email, c.phone) && !S.projects.some(p => p.contactId === c.id)), 3).forEach(c => add('Contact', c.name, c.email, 'contacts'));
+  firstN(S.projects, H.leads, 6).forEach(p => add(p.status === 'lost' ? 'Lost' : p.bookedAt ? 'Client' : 'Lead', projLabel(p), [who(p), stage(p.stage).name, p.venue, contactOf(p).email].filter(Boolean).join(' · '), 'project-' + p.id));
+  firstN(S.contacts, H.people, 3).forEach(c => add('Contact', c.name, c.email, 'contacts'));
   lim(S.messages.filter(m => proj(m.projectId) && has(m.subject, m.body)).sort((a, b) => String(b.ts).localeCompare(String(a.ts))), 4).forEach(m => add('Email', m.subject || '(no subject)', pn(m.projectId) + ' · ' + cut(m.body), 'project-' + m.projectId, 'emails'));
   lim((S.texts || []).filter(t => proj(t.projectId) && has(t.body)).sort((a, b) => String(b.ts).localeCompare(String(a.ts))), 3).forEach(t => add('Text', cut(t.body, 50), pn(t.projectId), 'project-' + t.projectId, 'texts'));
   lim(S.tasks.filter(t => !t.hidden && has(t.title, t.notes)), 3).forEach(t => add(t.done ? 'Task, done' : 'Task', t.title, pn(t.projectId), t.projectId && proj(t.projectId) ? 'project-' + t.projectId : 'tasks', t.projectId ? 'tasks' : ''));

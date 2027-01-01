@@ -100,6 +100,7 @@ that way.
 | Colours, fonts, corner shapes of a look | `public/css/app.css` (the four token blocks at the top) and `LOOKS` in `public/js/core.js` |
 | Navigation and page frame | `public/js/ui.js` (`NAV`, `renderShell`, `render`) |
 | Dashboard, pipeline board, leads table, a project's page | `public/js/views-a.js` |
+| The lead page on one screen (timeline, writing box, Send menu, payment links) | `public/js/lead.js` |
 | Galleries (photo and film delivery) | `src/gallery.js` (server), the "galleries" part of `public/js/extra.js` (studio screens), `public/js/gallery.js` and `public/css/gallery.css` (the client's page) |
 | Upload from Lightroom | `public/lightroom` (the add-on's own files), `public/js/lightroom.js` (the window, the download, finishing photos), `src/lightroom.js` (what the add-on may ask) |
 | Gallery designs (templates and the builder for galleries) | `public/js/galdesign.js` (templates `GDT`, picker, the parts only a gallery has). It runs the website builder (`canvas.js`, `extra.js`) with `SBG` set to a design's id, so a change to the builder reaches both. Drawn for clients by `siteHtml(..., { gallery })` in `src/site.js` |
@@ -838,7 +839,8 @@ times only. Disconnecting a calendar deletes its names.
 
 For a studio without ManyChat; the two are never on together. Composio has no event for a new message, so the inbox page asks: at once when it
 opens, every 12 seconds while it is open, slower when nobody is there, and never when it is closed. The owner chose this so the free Composio
-allowance lasts. Do not add a background check, and do not show an unread number for these messages outside the inbox: it would be out of date.
+allowance lasts. The one exception is `dmWatch` (3.38.1, the owner's yes): every ten minutes, only for a studio with Instagram AI on, `igAi.bg` ticked and
+an AI key saved. Add no other background check, and do not show an unread number for these messages outside the inbox: it would be out of date.
 Messages are kept in `S.texts` like ManyChat's, with Instagram's own id in `mid`, so nothing is added twice.
 
 ## Instagram messages (ManyChat)
@@ -1568,6 +1570,99 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 - **A document goes out with the link of whoever is in the To box** (`guestByMail`). `docWho` picks who it starts with; `p.docsTo` remembers the last choice. Such an email is marked `py`, so it never shows on the page.
 - They sign as `role: 'other'` with no `py`. `signWho` can be `g:<guest id>`.
 - Automatic emails (reminders, receipts) still go to the client only.
+
+## 3.39.0: the test group, going back, and error notes
+
+**Releasing.** Merging to `main` no longer reaches everyone. Copies follow the `steady` branch; a copy with `early-updates.txt` (the test group) follows `main`.
+
+- `.github/workflows/steady.yml` runs `scripts/steady.mjs` once a day and moves `steady` to the last version of a day that is three days old. It only runs in the
+  public project. To send a fix to everyone now: GitHub, Actions, "Steady version", Run workflow, type the number.
+- Found something bad in a version that has not reached everyone? Add its number to `scripts/steady-skip.txt`, then publish the fix.
+- Every copy's nightly job runs `scripts/apply-update.sh` from `main`, so that file takes effect everywhere the same night. Test it with real git before changing it.
+  If `steady` cannot be read it changes nothing. `checkUpdate` reads the number from the same branch the copy follows.
+- A copy made with the install button starts on `main`, the newest version, and then follows `steady`.
+
+**Going back** is Cloudflare's Rollback. `/previous` is a plain page with the steps and uses none of the app's files; keep it that way. Because of it, a new version
+must leave data an older one can still open: add tables and fields, never rename or remove them.
+
+**Error notes.** `public/js/errs.js` (first script on every page), `probAdd` in `src/worker.js`, at most 20 in `meta.problems`, listed on Status. A note has the kind of
+error, the place in the code, the page and the version. Anything in quotes, emails, addresses and long numbers are taken out, in the browser and again on the server.
+Nothing is sent without somebody pressing Send. Client pages load it with `data-quiet` and never ask. `REPORT_HOOK` = "off" stops sending.
+
+## 3.38.0: AI answers on Instagram
+
+`settings.igAi` (`igAiCfg` in `engine.js`), `dmAiNext` and `dmAiDone` in `src/ctx-extra.js`, `dmAnswer` in `src/worker.js`, the window `igai.open` in
+`public/js/extra.js`. Assistant tools: `list_instagram_chats`, `read_instagram_chat`, `reply_instagram`. Keep these rules:
+
+- It only answers. Nothing automatic may ever start an Instagram chat, and no tool may take a username. The owner asked for the ban warning
+  (`igaiWarn`) to be shown in the window, on Integrations and in `MCP_HELP`; do not remove it.
+- An automatic answer needs a message from that person in the last 24 hours (`igOpen`), checked when it is written and again in `dmsOut`. It never uses
+  Instagram's human agent tag, which is for people only.
+- An assistant can send without an OK only when `igAi.app` is on, and `crm_settings_write` refuses `igAi`, so it cannot switch that on itself.
+- Limits: 20 answers a day to one person, 40 an hour in all, two per message for a connected app, no same words to more than three people.
+- A client's payments and private page are never in `igFacts`.
+- Through Composio it answers while the inbox is open, and every ten minutes with it closed when `igAi.bg` is ticked (`dmWatch`). Off unless chosen.
+- `AI_HOSTS` is the fixed list of AI companies. Never add a box for an address of the studio's own.
+
+## 3.37.2
+
+- Event editor: section `after` ("After they schedule") holds the redirect (`type.redirect`, chosen with `afterGo`) and lists what follows a booking. `ET.redirOn` only lives while editing. `webFull` adds a missing https://.
+
+## 3.37.1
+
+- Meta ads steps (`#meta-how` in hosted.js): app, employee, app access, ad account, Facebook pages, token, account ID, in that order.
+
+## 3.37.0
+
+- **Files on emails.** `attRow(key, pid)` (hosted.js) is the one attach row; `message.files`, `emailTpl.files` and a workflow email step's `files` hold `{ id, name, size }` of rows in the `files` table. The server reads them in `mailFiles` (worker.js) and only takes files of that lead or of `guides`. Past 12 MB together, and always with Outlook, they go as `/api/public/mailfile/` links that need the email's own key (`message.fk`).
+- **One confirmation per booking.** A booking whose Zoom or Meet link the server still has to make gets `linkWait`; no confirmation, reminder or workflow email that says where it is goes out until `zoomDone` or, after ten minutes, `linksLate`. The portal's booking makes its link right after saving.
+- `apptMail` / `mailFill` / `runMail` turn `{{appt.where}}`, `{{appt.calendar}}` and `{{appt.change}}` into buttons and links in emails only. Texts use `fill` and keep the plain address. Any new place that fills an email body uses `mailFill`.
+- `{{form.link}}` opens the client's newest waiting questionnaire (`formLink`); in a workflow it is the one that run sent (`run.fsId`).
+- `sessDue(p)`: sessions ticked on a package or add-on (`sess`) that are not booked. `p.noSess` holds the ones marked not needed. The client's page gets names only (`sessDue` in `portalSlice`).
+- `coverTone` / `coverRead` (portal.js) pick the words' colors on a cover photo by measuring it. `own-col` on `.portal` makes theme buttons follow the portal's own page colors.
+- A field of the studio's own can live on the project or the contact (`on`). `fieldMove` moves answers and form maps; form answers always go where the field lives now.
+- `undoPart` (ui.js): Undo merges back only what that action changed. `toastUndo` shows one box.
+- **The scheduler on a website**: `bookEm(look, site)` works out the look there; `em*` keys in `settings.book` and `type.look` are only for it, with limits in `BOOK_NUMS`. embed.js sends the website's background as `_bg`. A see-through frame needs `color-scheme: light` on both sides or browsers paint it solid.
+
+## 3.36.1
+
+- Picking anything in the search list closes it and empties the box (the click listener beside `searchNow` in `ui.js`).
+
+## 3.36.0
+
+- **Speed.** `proj` and `contact` use an index (`byId`). `stageHere` must stay cheap: it runs for every lead on the board, so it only calls `keptStage` for somebody with `p.pipes`. Search waits 110 ms after the last letter (`searchNow`), reads leads from `hayNow`, and reads the settings pages in the background (`findWarm`). Never add a per-lead call that loops over all leads.
+- **Settings are saved in parts**: `partOf` (core.js) sends only what differs, with `part: true`, and `applyPatch` merges it with `merge3`. A website sits in the settings, so sending them whole meant every page of every site on each edit.
+- No `backdrop-filter` on cards or columns; only things that float over other things blur.
+- `sigUnder(projectId, inWindow)` goes after the message box of every email somebody writes by hand; its form passes `noSig: noSigNow(v)`.
+- `partFit` drops a piece whose website or section was deleted by somebody else meanwhile.
+
+## 3.35.0
+
+- **Writing to a lead** (`wroteTo`, called by `sendEmail`) moves only a brand-new lead (`isNewStage`) with no call ahead, and only to `responded` or a stage whose name says replied (`REPLIED`). It used to land on a pipeline's Follow up stage, which also marked today's call as showed up.
+- `stageCallOutcome` never marks a call as showed before it starts (`apptAhead`). Moving somebody to a no-show or cancelled stage still counts, because that says the call will not happen.
+- On the one-page layout the header has no Email, Text or Call: `leadWrite` is the only place, and its Call part dials. The tabs layout keeps them.
+
+## 3.34.0
+
+- **The stages run across the top of the lead page** (`stageLine` in `lead.js`), in both layouts. `stageSteps` leaves out side stages (no-show, cancelled, needs a new time) and Lost unless somebody is in one, and shows several closed stages as one step (`lead.close` asks which). Over 14 steps, only the ones near the current stage show their name. On a phone it is a bar with one "Move to" link. The day under a step comes from `p.stageAt` and the history.
+- **What to do next** (`nextBar`) is one bar under the stages. `nextStep` asks `nextNow` first: a call within a day, then late money and ended proposals, then countersign, how a call went, an unanswered message (`waitingReply`; automatic emails are not an answer), a later call, a missed call, a waiting contract or proposal, a call that just happened. The stage only decides when nothing is going on. The fourth item is a key; Dismiss remembers that, so the same thing stays away and a new one shows.
+- **Getting ready for a call** (`call.prep`): works without a booking. A stage counts as "call booked" by its role or its name (`callStage`).
+- `quickDocs` is Contract, Invoice and Payment link on the documents card. `invoice.new` opens an empty $0 draft again instead of making another.
+- The smaller boxes are scoped to `.lead-one` and `.lead-tabs`.
+
+## 3.33.0
+
+- **The lead page has two layouts** and each person picks (`leadLook`, kept in `settings.meta.leadLook` by user id and on the device). `one` is `leadOne` in `public/js/lead.js`; `tabs` is the rest of `VIEWS.project` in `views-a.js`. `leadHead` is the top of both. Edit this page always shows the tabs, because that is what it edits.
+- **`leadFeed` builds the timeline** from messages, texts, appointments, notes, call recordings and `p.activity`. The history lines that only repeat an email or text are left out. Showing a message there marks it read. `V.tab` of `emails` or `texts` opens the writing box instead.
+- **Payment link** (`pay.link`): the client link of an open invoice, or a new one-payment invoice with no tax and `custom` set, so nothing rebuilds its amount.
+- **Reopened sales**: `setStage` clears `bookedAt` when somebody goes back to a lead stage (`p.unbooked` gives the date back if they close again the same day), and `leadCall` no longer counts them as won. Somebody who closed on another board still counts.
+- `nextStep` returns `true` third when there is nothing particular to do, and the page then says nothing.
+
+## 3.32.0
+
+- **A sale stays on the board it was made on.** When a pipeline hands its clients to another (`wonTo`, or by hand with `pipeTo`), `p.kept[pipelineId]` holds the stage they closed in. `keptStage(p, id)` answers it for the board, its counts and totals, the leads table and Reports; `p.pipe` and `p.stage` are still where they are now, so money counts once. Closed before this version: `keptStage` reads it from the history. A lead lost later leaves the closed column.
+- **`moveTo(p, stageId, opt)` is how anything moves somebody by hand**, also to another pipeline's stage. `stageMove` (board and lead page) adds the message and Undo. Picking another closed stage of the old board only corrects the sale; an earlier stage brings them back.
+- **The stage is a menu on the lead page** (`stagePick`), beside the name and as "Stage" in the details.
 
 ## 3.31.0
 

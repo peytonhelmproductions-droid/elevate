@@ -75,7 +75,7 @@ function cfInputs(on, obj) {
 }
 function cfSave(on, obj, v) { czFields(on).forEach(f => { obj[f.id] = f.type === 'checkbox' ? (v[f.id] ? 'Yes' : '') : (v[f.id] == null ? '' : String(v[f.id]).trim()); }); }
 function cfRows(on, obj, kv) { return czFields(on).filter(f => obj[f.id] != null && obj[f.id] !== '').map(f => kv(esc(f.label), esc(f.type === 'date' ? fmtD(obj[f.id]) : obj[f.id]))).join(''); }
-const fieldMapsNow = () => FIELD_MAPS.concat(czFields('project').map(f => ['project.' + f.id, 'Your field: ' + f.label]));
+const fieldMapsNow = () => FIELD_MAPS.concat(czFields().map(f => [f.on + '.' + f.id, 'Your field: ' + f.label]));   // on the lead, or on the person
 
 /* ---------- applying it ---------- */
 function applyCustom() {
@@ -306,7 +306,14 @@ CHG['cz.word'] = (v, d) => { const w = czGroup('words'); v = String(v).trim().sl
 ACT['cz.wordsWedding'] = () => { Object.assign(czGroup('words'), { Event: 'Wedding', Events: 'Weddings', Location: 'Venue' }); toast('Now says "Wedding" and "Venue"'); commit(); };
 CHG['cz.set'] = (v, d) => { const c = czEdit(); if (v === '' || v == null) delete c[d.k]; else c[d.k] = d.k === 'css' ? String(v).slice(0, 20000) : v; commit(); };
 ACT['cz.fieldAdd'] = () => { const c = czEdit(); c.fields = c.fields || []; if (c.fields.length >= 30) return toast('That is the most fields you can add.', 'bad'); c.fields.push({ id: 'cf_' + uid('').replace(/\W/g, ''), label: 'New field', type: 'text', on: 'project', options: [] }); commit(); };
-CHG['cz.field'] = (v, d) => { const f = (czEdit().fields || [])[Number(d.i)]; if (!f) return; if (d.k === 'options') f.options = String(v).split(',').map(s => s.trim()).filter(Boolean); else if (d.k === 'label') f.label = String(v).trim().slice(0, 40) || 'Field'; else f[d.k] = v; commit(); };
+CHG['cz.field'] = (v, d) => { const f = (czEdit().fields || [])[Number(d.i)]; if (!f) return; if (d.k === 'options') f.options = String(v).split(',').map(s => s.trim()).filter(Boolean); else if (d.k === 'label') f.label = String(v).trim().slice(0, 40) || 'Field'; else if (d.k === 'on') { const n = fieldMove(f, v); if (n) toast(`${n} saved answer${n === 1 ? '' : 's'} moved with it`); } else f[d.k] = v; commit(); };
+/* A field that moves between the lead and the person takes its answers along, and every form that fills it follows. A person with several leads gets the
+   newest answer. Moving it back puts the person's answer on their leads; one that has its own older answer keeps it when there are several. */
+function fieldMove(f, to) {
+  if (f.on === to) return 0; f.on = to; let n = 0; const id = f.id, has = v => v != null && v !== '', by = {}; S.projects.forEach(p => { (by[p.contactId] = by[p.contactId] || []).push(p); });
+  S.contacts.forEach(c => { const l = (by[c.id] || []).slice().sort((a, b) => String(b.created || '').localeCompare(String(a.created || ''))); if (to === 'contact') { const p = l.find(x => has(x[id])); if (p) { c[id] = p[id]; n++; } } else if (has(c[id])) l.forEach(p => { if (l.length === 1 || !has(p[id])) { p[id] = c[id]; n++; } }); });
+  const was = (to === 'contact' ? 'project.' : 'contact.') + id; S.forms.forEach(x => (x.fields || []).forEach(q => { if (q.map === was) q.map = to + '.' + id; })); return n;
+}
 ACT['cz.fieldRm'] = d => confirmModal('Delete this field', 'The field is removed from every screen. Answers already saved are kept in your data but no longer shown.', 'cz.fieldRm2', { i: d.i }, 'Delete');
 ACT['cz.fieldRm2'] = d => { const c = czEdit(), f = (c.fields || [])[Number(d.i)]; if (f) { c.fields.splice(Number(d.i), 1); if (c.leadCols) c.leadCols = c.leadCols.filter(k => k !== f.id); if (c.projCols) c.projCols = c.projCols.filter(k => k !== f.id); if (c.card && c.card.fields) c.card.fields = c.card.fields.filter(k => k !== f.id); } closeModal(); commit(); };
 CHG['cz.img'] = async (v, d, el) => {
@@ -366,7 +373,7 @@ function dashEditWire() { if (typeof document === 'undefined') return; dashDrag(
    Words that are data (a client's name, a stage) are not outlined: a stage and an Instagram column have their own window behind the same press. */
 const secHid = k => !!((czGet().nav || {}).hidden || {})['s:' + k] && !NAV_LOCK.includes('s:' + k), pageHid = r => !!((czGet().nav || {}).hidden || {})[r] && !NAV_LOCK.includes(r);
 const edMay = () => typeof ME === 'undefined' || !ME || !ME.user || !HOSTED || ((ME.user.role === 'owner' || ME.user.role === 'manager') && !(ME.user.access && !ME.user.access.pages.includes('setup')));
-const ED_TEXT = 'h1,h2,h3,.btn,.page-head p', ED_SKIP = '.list,.item,.kcard,.kcol,table,[data-nowords],.ed-bar,.dash-bar,.toast,.modal,.subnav,.tabs,.tracker,.pill,.box-list,.box-thread,.wf-list,.cal,#portal-list,.portal';
+const ED_TEXT = 'h1,h2,h3,.btn,.page-head p', ED_SKIP = '.list,.item,.kcard,.kcol,table,[data-nowords],.ed-bar,.dash-bar,.toast,.modal,.subnav,.tabs,.pill,.box-list,.box-thread,.wf-list,.cal,#portal-list,.portal';
 const edKey = t => V.route + '|' + t, edNode = el => [...el.childNodes].find(n => n.nodeType === 3 && n.nodeValue.trim());
 const edTextOk = el => !el.closest(ED_SKIP) && !(/^(project|dashboard|call)$/.test(V.route) && el.tagName === 'H1') && !/^(pg|dash)\./.test(el.dataset.act || '');
 function applyTexts(root) {
