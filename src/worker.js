@@ -12,12 +12,14 @@ import { brandFrom, siteFacts, sitePages, slimPage, textLines, cleanLines } from
 import { LIGHTROOM_SQL, LIGHTROOM_COLS } from './lightroom.js';
 import { mountGalleries, GALLERY_SQL, GALLERY_SQL2, GALLERY_SQL3, GALLERY_SQL4, GALLERY_SQL5, GALLERY_SQL6, smallStore, bothStores } from './gallery.js';
 import { BLOG_SQL } from './blog.js';
+import { mountListMail, mountResendIn, LIST_SQL } from './listmail.js';
 import { SOCIAL_SQL, dig, listIn } from './social.js';
 import { siteHtml, CSP as SITE_CSP, mountSite, SITE_SQL, SITE_SQL2, SITE_SQL3, SITE_SQL4 } from './site.js';
 import { smtpSend, imapNew } from './mail.js';
 import { mountNotes, NOTES_SQL } from './notes.js';
 import { mountCalls, CALLS_SQL } from './calls.js';
 import { mountTeamFiles, TEAM_SQL } from './teamfiles.js';
+import { mountRefer } from './refer.js';
 
 let VARS = {};                                     // settings and bindings Cloudflare hands to each request
 const als = new AsyncLocalStorage();               // lets background work outlive the response that started it
@@ -138,7 +140,11 @@ const MIGRATIONS = [
   // Added in 3.7.0: which of a studio's Stripe accounts a saved card belongs to ('' is the first one). A card only works in the account it was saved in.
   { v: 26, sql: ['select 1'], columns: [['autopay', 'acct', "text not null default ''"]] },
   // Added in 3.23.0: files of any size sent with a form. "obj" is where a file sits in the file storage ('' is the database); form_files are uploads on their way.
-  { v: 27, sql: ["create table if not exists form_files(id text primary key, studio_id text not null, token text not null, field text not null, name text not null, size integer not null, k text not null, part integer not null, up_id text not null default '', parts text not null default '{}', ready integer not null default 0, project_id text not null default '', created_at text not null)", 'create index if not exists form_files_studio on form_files(studio_id, created_at)'], columns: [['files', 'obj', "text not null default ''"]] }
+  { v: 27, sql: ["create table if not exists form_files(id text primary key, studio_id text not null, token text not null, field text not null, name text not null, size integer not null, k text not null, part integer not null, up_id text not null default '', parts text not null default '{}', ready integer not null default 0, project_id text not null default '', created_at text not null)", 'create index if not exists form_files_studio on form_files(studio_id, created_at)'], columns: [['files', 'obj', "text not null default ''"]] },
+  // Added in 3.53.0: a locked film can be paid for on a page of the studio's own.
+  { v: 28, sql: ['select 1'], columns: [['gallery_items', 'buy', "text not null default ''"]] },
+  // Added in 3.55.0: what happened to each email to the list (src/listmail.js).
+  { v: 29, sql: LIST_SQL }
 ];
 const SCHEMA_NOW = MIGRATIONS[MIGRATIONS.length - 1].v;
 // Queries are written the common way ($1, now(), interval) and translated once for D1.
@@ -256,13 +262,13 @@ async function studioCfg(studioId, have) {
   const resendKey = s.resend_key || VARS.RESEND_API_KEY || '', gmail = !!(s.gmail_user && s.gmail_pass), outlook = !gmail && s.mail_via === 'outlook' && !!s.composio_key && !!s.outlook_acct, fromEmail = gmail ? s.gmail_user : outlook ? s.outlook_addr || '' : s.from_email || VARS.EMAIL_FROM || '';
   // Big sends to the email list go through Resend when it is set up, whatever the everyday email is connected to.
   const bulkFrom = s.from_email || VARS.EMAIL_FROM || '', bulk = resendKey && isEmail(bulkFrom) ? { resendKey, fromEmail: bulkFrom } : null;
-  return { sid: studioId, bulk, vapid: s.vapid || '', push: s.push_on === '1', composioKey: s.composio_key || '', composio: !!s.composio_key, composioWh: s.composio_wh || '', composioWhId: s.composio_whid || '', composioZoom: s.composio_zoom || '', zoomAttach: !!s.composio_zoom && s.zoom_use !== 'wf', metaPixel: s.meta_pixel || '', metaToken: s.meta_token || '', meta: !!(s.meta_pixel && s.meta_token), stripeKey: s.stripe_key || '', stripeWh: s.stripe_wh || '', resendKey, fromEmail, stripe: !!s.stripe_key, email: gmail || outlook || !!(resendKey && isEmail(fromEmail)), outlook, outlookAcct: s.outlook_acct || '', outlookAddr: s.outlook_addr || '', outlookState: s.outlook_state || '', gmail, gmailUser: s.gmail_user || '', gmailPass: s.gmail_pass || '', mailState: s.mail_state || '', mailNote: s.mail_note || '', mailAt: s.mail_at || '', test: s.test_pay === '1',   /* off unless the owner turns it on: a real client must never be offered a pretend payment */
+  return { sid: studioId, bulk, resendWh: s.resend_wh || '', vapid: s.vapid || '', push: s.push_on === '1', composioKey: s.composio_key || '', composio: !!s.composio_key, composioWh: s.composio_wh || '', composioWhId: s.composio_whid || '', composioZoom: s.composio_zoom || '', zoomAttach: !!s.composio_zoom && s.zoom_use !== 'wf', metaPixel: s.meta_pixel || '', metaToken: s.meta_token || '', meta: !!(s.meta_pixel && s.meta_token), stripeKey: s.stripe_key || '', stripeWh: s.stripe_wh || '', resendKey, fromEmail, stripe: !!s.stripe_key, email: gmail || outlook || !!(resendKey && isEmail(fromEmail)), outlook, outlookAcct: s.outlook_acct || '', outlookAddr: s.outlook_addr || '', outlookState: s.outlook_state || '', gmail, gmailUser: s.gmail_user || '', gmailPass: s.gmail_pass || '', mailState: s.mail_state || '', mailNote: s.mail_note || '', mailAt: s.mail_at || '', test: s.test_pay === '1',   /* off unless the owner turns it on: a real client must never be offered a pretend payment */
     paypalId: s.paypal_id || '', paypalSecret: s.paypal_secret || '', paypalSandbox: s.paypal_sandbox === '1', paypal: !!(s.paypal_id && s.paypal_secret),
     squareToken: s.square_token || '', squareLocation: s.square_location || '', squareSandbox: s.square_sandbox === '1', square: !!(s.square_token && s.square_location),
     icsIn: s.ics_in || '', feedToken: s.feed_token || '', icsAt: s.ics_at || '', icsNote: s.ics_note || '',
     calendly: !!s.calendly_key, calendlyKey: s.calendly_key || '', calendlyToken: s.calendly_token || '', calendlyHook: s.calendly_hook || '', calendlyAll: s.calendly_all === '1',
     twilioSid: s.twilio_sid || '', twilioToken: s.twilio_token || '', twilioFrom: s.twilio_from || '', twilioWa: s.twilio_wa || '', twilio: !!(s.twilio_sid && s.twilio_token && s.twilio_from), hubLogins: s.hub_logins || '',
-    metaAds: s.meta_ad_account || '', metaAdsToken: s.meta_ads_token || '',
+    metaAds: s.meta_ad_account || '', metaAdsToken: s.meta_ads_token || '', mlToken: s.ml_token || '', mlForms: s.ml_forms || '', mlSeen: s.ml_seen || '', mlBad: s.ml_bad || '', mlErr: s.ml_err || '',
     formHook: s.form_hook || '', grain: s.grain || '',
     manychatKey: s.manychat_key || '', manychatHook: s.manychat_hook || '', manychat: !!(s.manychat_key && s.manychat_hook), igdm: s.ig_inbox === '1' && !!s.composio_key && !(s.manychat_key && s.manychat_hook), igSeen: s.ig_seen || '', igBad: s.ig_bad || '',
     socIgId: s.soc_ig_id || '', socIgName: s.soc_ig_name || '', socFbId: s.soc_fb_id || '', socFbName: s.soc_fb_name || '',
@@ -372,7 +378,7 @@ async function siteLook(sid, base, draft, which) {
    Only what a website shows is ever kept: never the CRM, a portal, a form, a gallery or anything with a cookie. */
 const edgeCache = () => (typeof caches !== 'undefined' && caches.default) || null, edgeKey = (host, path) => new Request(`https://${host}/__kept/${VERSION}${path}`), markKey = host => edgeKey(host, '/__mark');
 const edgeText = (t, extra) => new Response(t, { headers: Object.assign({ 'Cache-Control': 'public, max-age=2592000' }, extra) });
-const NOT_SITE = /^\/(api|app|login|crew|healthz|js|css|help|data|vendor|lightroom|doc-designs|gallery-designs|site-demo|embed\.js|sw\.js|connect|connected|join|authorize|oauth|\.well-known|mcp|g|p|f|q|d|a|v|book|blog|job|call|cal|share|s|subscribe|unsubscribe|icon[\w.-]*)(\/|$)/;
+const NOT_SITE = /^\/(api|app|login|crew|healthz|js|css|help|data|vendor|lightroom|doc-designs|gallery-designs|site-demo|embed\.js|sw\.js|connect|connected|join|authorize|oauth|\.well-known|mcp|g|p|f|q|d|a|v|book|blog|job|call|cal|share|s|subscribe|unsubscribe|confirm|m|icon[\w.-]*)(\/|$)/;
 async function edgeServe(request, ctx, path, handle) {
   const cache = edgeCache(), host = String(request.headers.get('host') || new URL(request.url).host).toLowerCase(), later = p => { const x = p.catch(e => console.error('edge', e.message)); if (ctx && ctx.waitUntil) ctx.waitUntil(x); return x; };
   if (!cache || request.method !== 'GET' || /^(localhost|127\.0\.0\.1)(:|$)|workers\.dev$/.test(host)) return handle(request, {});
@@ -462,11 +468,13 @@ async function runStudio(studioId, base, fn, incoming, opts) {
 // Connect Gmail uses the studio's own mailbox. MAIL_TEST_HOST points both at a stand-in server during tests.
 const smtpHost = cfg => ({ user: cfg.gmailUser, pass: cfg.gmailPass, tls: !VARS.MAIL_TEST_HOST, host: VARS.MAIL_TEST_HOST || 'smtp.gmail.com', port: Number(VARS.SMTP_TEST_PORT) || 465 });
 const imapHost = cfg => ({ user: cfg.gmailUser, pass: cfg.gmailPass, tls: !VARS.MAIL_TEST_HOST, host: VARS.MAIL_TEST_HOST || 'imap.gmail.com', port: Number(VARS.IMAP_TEST_PORT) || 993 });
+// The name clients see, for the places that send without the studio's data at hand.
+const fromOf = async sid => (await withStudio(sid, null, api => api.call('mailFrom()')).catch(() => ({ out: {} }))).out.from || '';
 async function sendOne(cfg, st, m) {
-  const fromName = String(st.name).replace(/[<>"\r\n]/g, ''), subject = String(m.subject).replace(/[\r\n]+/g, ' ').slice(0, 300);
+  const fromName = String(st.from || st.name).replace(/[<>"\r\n]/g, ''), subject = String(m.subject).replace(/[\r\n]+/g, ' ').slice(0, 300);
   // Every email goes out twice in one message: as plain text, and as the designed version (bold, links, images) made from the same text.
   if (m.links) m = Object.assign({}, m, { body: `${m.body}\n\n${m.links}` });   // files that go as a download link instead
-  const files = m.att || [], text = emailPlain(m.body), html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222">${emailHtml(m.body)}</div>${m.pixel ? `<img src="${m.pixel}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">` : ''}`;
+  const files = m.att || [], text = emailPlain(m.body), html = m.html || `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222">${emailHtml(m.body)}</div>${m.pixel ? `<img src="${m.pixel}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">` : ''}`;
   if (cfg.outlook) return outlookSend(cfg, st, { to: m.to, subject, html });
   if (cfg.gmail) {
     try { await smtpSend(smtpHost(cfg), { fromName, to: m.to, subject, text, html, files }); return { status: 'sent', error: '' }; }
@@ -647,7 +655,7 @@ async function mailFiles(api, m) {
 async function deliverMail(api) {
   const list = api.call("S.messages.filter(m => m.dir === 'out' && m.status === 'sending').slice(0, 12).map(m => { if (S.settings.email.track && !m.team && !m.ok) m.ok = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join(''); return { id: m.id, n: m.tries || 0, to: m.to, subject: m.subject, body: m.body, ok: m.ok || '', pid: m.projectId, files: (m.files || []).slice(0, 10), fk: (m.files || []).length ? (m.fk = m.fk || Array.from(crypto.getRandomValues(new Uint8Array(18)), b => b.toString(16).padStart(2, '0')).join('')) : '' }; })");
   if (!list.length) return;
-  const st = api.call('({ name: S.settings.studio.name, email: S.settings.studio.email })'), base = api.call('PORTAL_BASE') || '';
+  const st = api.call('mailFrom()'), base = api.call('PORTAL_BASE') || '';
   for (const m of list) {
     let r; if (m.ok && base) m.pixel = `${base}/api/public/seen/${api.studio.id}.${m.id}.${m.ok}.gif`;
     if (!isEmail(m.to)) r = { status: 'failed', error: 'No valid email address for this person.' };
@@ -742,16 +750,19 @@ async function deliverTexts(api) {
 }
 /* ---------- campaigns: a few emails a minute, each claimed first so none goes twice ---------- */
 async function deliverCampaigns(api) {
-  const bulk = api.cfg.bulk; if (!api.cfg.email && !bulk) return; const list = api.call('campaignBatch(a)', { n: bulk ? 100 : 10, bulk: !!bulk }); if (!list.length) return;
-  const st = api.call('({ name: S.settings.studio.name, email: S.settings.studio.email })'), sid = api.studio.id, keys = JSON.stringify(list.map(m => m.key)), got = new Set((await q("insert into sent(studio_id, id, status) select $1, value, 'claimed' from json_each($2) where true on conflict do nothing returning id", [sid, keys])).map(r => r.id)), go = list.filter(m => got.has(m.key)); if (!go.length) return;
-  const mark = async (l, ok) => { if (!l.length) return; await q('update sent set status=$1 where studio_id=$2 and id in (select value from json_each($3))', [ok ? 'sent' : 'failed', sid, JSON.stringify(l.map(m => m.key))]); l.forEach(m => api.call('campaignMark(a)', { cid: m.cid, step: m.step, ok })); };
-  if (bulk) { const r = await resendBatch(bulk, st, go); if (r === 'later') { await q('delete from sent where studio_id=$1 and id in (select value from json_each($2))', [sid, JSON.stringify(go.map(m => m.key))]); api.call('campaignAgain(a)', { list: go.map(m => ({ cid: m.cid, sid: m.sid, step: m.step })) }); } else await mark(go, r === 'sent'); return; }
-  for (const m of go) { let ok = false; try { const r = await sendOne(api.cfg, st, m); ok = !!r && r.status === 'sent'; } catch (e) { console.error('campaign send', e.message); } await mark([m], ok); }
+  const bulk = api.cfg.bulk; if (!api.cfg.email && !bulk) return; const sid = api.studio.id, need = api.call('campaignNeeds()');
+  const eng = need.eng ? await listMail.engage(sid, need.eng) : null, ab = need.ab.length ? await listMail.abScore(sid, need.ab) : {};
+  const list = api.call('campaignBatch(a)', { n: bulk ? 100 : 10, bulk: !!bulk, eng, ab }); if (!list.length) return;
+  const st = api.call('mailFrom()'), keys = JSON.stringify(list.map(m => m.key)), got = new Set((await q("insert into sent(studio_id, id, status) select $1, value, 'claimed' from json_each($2) where true on conflict do nothing returning id", [sid, keys])).map(r => r.id)), go = list.filter(m => got.has(m.key)); if (!go.length) return;
+  const o = api.call('listTrack()'); await listMail.ready(sid, o.base, go, o);
+  const mark = async (l, ok, ids) => { if (!l.length) return; await q('update sent set status=$1 where studio_id=$2 and id in (select value from json_each($3))', [ok ? 'sent' : 'failed', sid, JSON.stringify(l.map(m => m.key))]); await listMail.done(sid, l, ok, ids); l.forEach(m => api.call('campaignMark(a)', { cid: m.cid, step: m.step, ok })); };
+  if (bulk) { const r = await resendBatch(bulk, st, go); if (r === 'later') { await listMail.drop(sid, go); await q('delete from sent where studio_id=$1 and id in (select value from json_each($2))', [sid, JSON.stringify(go.map(m => m.key))]); api.call('campaignAgain(a)', { list: go.map(m => ({ cid: m.cid, sid: m.sid, step: m.step })) }); } else await mark(go, r !== 'failed', r.ids); return; }
+  for (const m of go) { let ok = false, id = ''; try { const r = await sendOne(api.cfg, st, m); ok = !!r && r.status === 'sent'; id = (r && r.mid) || ''; } catch (e) { console.error('campaign send', e.message); } await mark([m], ok, id ? [id] : null); }
 }
 // Up to 100 list emails in one request to Resend. "later" means its limit was reached or it was unreachable, so nothing went out and they wait an hour.
 async function resendBatch(b, st, list) {
-  const name = String(st.name).replace(/[<>"\r\n]/g, ''), body = list.map(m => ({ from: `${name} <${b.fromEmail}>`, to: [m.to], subject: String(m.subject).replace(/[\r\n]+/g, ' ').slice(0, 300), text: emailPlain(m.body), html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222">${emailHtml(m.body)}</div>`, ...(isEmail(st.email) ? { reply_to: st.email } : {}), ...(m.unsub ? { headers: { 'List-Unsubscribe': `<${m.unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } } : {}) }));
-  try { const r = await fetch(RESEND_URL() + '/emails/batch', { method: 'POST', headers: { Authorization: 'Bearer ' + b.resendKey, 'Content-Type': 'application/json', 'Idempotency-Key': sha(list.map(m => m.key).join('|')).slice(0, 64) }, signal: AbortSignal.timeout(20000), body: JSON.stringify(body) }); if (r.ok) return 'sent'; const j = await r.json().catch(() => ({})); console.error('resend batch', r.status, String(j.message || '').slice(0, 160)); return r.status === 429 || r.status >= 500 ? 'later' : 'failed'; }
+  const name = String(st.from || st.name).replace(/[<>"\r\n]/g, ''), body = list.map(m => ({ from: `${name} <${b.fromEmail}>`, to: [m.to], subject: String(m.subject).replace(/[\r\n]+/g, ' ').slice(0, 300), text: emailPlain(m.body), html: m.html, ...(isEmail(st.email) ? { reply_to: st.email } : {}), ...(m.unsub ? { headers: { 'List-Unsubscribe': `<${m.unsub}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } } : {}) }));
+  try { const r = await fetch(RESEND_URL() + '/emails/batch', { method: 'POST', headers: { Authorization: 'Bearer ' + b.resendKey, 'Content-Type': 'application/json', 'Idempotency-Key': sha(list.map(m => m.key + m.mid).join('|')).slice(0, 64) }, signal: AbortSignal.timeout(20000), body: JSON.stringify(body) }), j = await r.json().catch(() => ({})); if (r.ok) return { ids: (Array.isArray(j.data) ? j.data : []).map(x => x && x.id) }; console.error('resend batch', r.status, String(j.message || '').slice(0, 160)); return r.status === 429 || r.status >= 500 ? 'later' : 'failed'; }
   catch (e) { console.error('resend batch', e.message); return 'later'; }
 }
 
@@ -800,7 +811,7 @@ const META_STD = new Set(['Lead', 'Schedule', 'Purchase', 'CompleteRegistration'
 /* A phone number the way Meta matches it: digits, with the country in front and no leading zero. A number typed without a country is taken to be from
    the studio's own country, which its currency tells. */
 function metaPhone(v, cur) {
-  const raw = String(v || '').trim(), d = raw.replace(/\D/g, ''); if (/^\+/.test(raw)) return d; if (/^00/.test(d)) return d.slice(2); const cc = { USD: '1', CAD: '1', GBP: '44', AUD: '61', NZD: '64', INR: '91', ZAR: '27', MXN: '52', CHF: '41', SEK: '46', NOK: '47', DKK: '45', SGD: '65' }[String(cur || 'USD').toUpperCase()];
+  const raw = String(v || '').trim(), d = raw.replace(/\D/g, ''); if (/^\+/.test(raw)) return d; if (/^00/.test(d)) return d.slice(2); const cc = { USD: '1', CAD: '1', GBP: '44', AUD: '61', NZD: '64', INR: '91', ZAR: '27', MXN: '52', CHF: '41', SEK: '46', NOK: '47', DKK: '45', SGD: '65', JPY: '81', PLN: '48', CZK: '420', HUF: '36', BRL: '55', HKD: '852', AED: '971', ILS: '972', PHP: '63', THB: '66', MYR: '60', IDR: '62', KRW: '82', TWD: '886', ISK: '354', KES: '254', NGN: '234' }[String(cur || 'USD').toUpperCase()];
   if (!cc) return d.replace(/^0+/, ''); if (cc === '1') return d.length === 10 ? '1' + d : d; if (d[0] === '0') return cc + d.replace(/^0+/, ''); return d.startsWith(cc) && d.length > 10 ? d : d.length <= 10 ? cc + d : d;
 }
 /* What a visitor's browser says about itself on a form or booking page. The address and browser come from the request, never from the page. Nothing is
@@ -844,6 +855,13 @@ async function dispatch(studioId, events) {
 /* ---------- Stripe ----------
    A studio can connect more than one Stripe account. The first is stripe_key; each other one is a key of its own (stx_<id>) with a name. Which one a
    client pays into is chosen by the studio and kept on the project (stripeAcct), so the page asking for the payment can never pick it. */
+/* Elevate counts every amount as the number times 100. Stripe wants its own smallest unit: nothing after the point for some currencies, three places for a few
+   (the last always 0), and for the rest the same number Elevate has. Króna, forint, Taiwan dollar and Uganda shilling are whole in Elevate but still times 100 at Stripe.
+   Going out use stripeOut; coming back use stripeIn, with the currency Stripe says the payment was in. */
+const ST_ZERO = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']), ST_THREE = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']), curUp = c => String(c || 'USD').toUpperCase();
+const stripeOut = (cents, cur) => { const c = curUp(cur), n = Math.round(Number(cents)); return String(ST_ZERO.has(c) ? Math.round(n / 100) : ST_THREE.has(c) ? n * 10 : n); };
+const stripeIn = (n, cur) => { const c = curUp(cur); n = Number(n); return ST_ZERO.has(c) ? n * 100 : ST_THREE.has(c) ? Math.round(n / 10) : n; };
+const PP_WHOLE = new Set(['HUF', 'JPY', 'TWD']), squareOut = (cents, cur) => (curUp(cur) === 'JPY' ? Math.round(cents / 100) : cents), squareIn = (n, cur) => (curUp(cur) === 'JPY' ? n * 100 : n);
 const stripeKeyOf = (cfg, acct) => (acct && cfg.stripeX[acct] ? cfg.stripeX[acct].key : cfg.stripeKey), stripeAcctOf = (cfg, acct) => (acct && cfg.stripeX[acct] ? acct : '');
 // Finds a checkout by its number. Stripe numbers belong to one account, so each connected account is asked until one knows it.
 async function stripeSession(cfg, id) {
@@ -860,14 +878,14 @@ async function stripeReq(key, method, pathname, params, idem) {
 }
 // Which of the studio's Stripe accounts holds a payment, and its number there. Asked one account at a time, the client's own first.
 async function stripeWhere(cfg, ref, hint) {
-  let first = null; for (const acct of [...new Set([stripeAcctOf(cfg, hint), ''].concat(Object.keys(cfg.stripeX)))]) { try { const k = stripeKeyOf(cfg, acct); if (!k) continue; if (/^cs_/.test(ref)) { const s = await stripeReq(k, 'GET', '/v1/checkout/sessions/' + encodeURIComponent(ref)); if (s.payment_intent) return { acct, id: s.payment_intent }; continue; } await stripeReq(k, 'GET', (/^ch_/.test(ref) ? '/v1/charges/' : '/v1/payment_intents/') + encodeURIComponent(ref)); return { acct, id: ref }; } catch (e) { first = first || e; } }
+  let first = null; for (const acct of [...new Set([stripeAcctOf(cfg, hint), ''].concat(Object.keys(cfg.stripeX)))]) { try { const k = stripeKeyOf(cfg, acct); if (!k) continue; if (/^cs_/.test(ref)) { const s = await stripeReq(k, 'GET', '/v1/checkout/sessions/' + encodeURIComponent(ref)); if (s.payment_intent) return { acct, id: s.payment_intent, currency: s.currency }; continue; } const y = await stripeReq(k, 'GET', (/^ch_/.test(ref) ? '/v1/charges/' : '/v1/payment_intents/') + encodeURIComponent(ref)); return { acct, id: ref, currency: y.currency }; } catch (e) { first = first || e; } }
   throw first || new HttpError(400, 'Stripe does not know this payment. It may belong to an account that is no longer connected.');
 }
 // A gallery order paid by card. The amount comes from the payment service and must equal the order's own total (orderPaid checks).
 async function settleOrder(studioId, session, base) {
   const md = session.metadata || {}; if (session.payment_status !== 'paid' || md.studio_id !== studioId || !md.order_id) return 'ignored';
   const sd = session.shipping_details || session.collected_information?.shipping_details || null, a = sd && sd.address ? { name: sd.name, line1: sd.address.line1, line2: sd.address.line2, city: sd.address.city, state: sd.address.state, zip: sd.address.postal_code, country: sd.address.country } : null;
-  return (await withStudio(studioId, base, api => api.call('orderPaid(a)', { id: md.order_id, amount: session.amount_total, ref: session.payment_intent || session.id, ship: a }))).out;
+  return (await withStudio(studioId, base, api => api.call('orderPaid(a)', { id: md.order_id, amount: stripeIn(session.amount_total, session.currency), ref: session.payment_intent || session.id, ship: a }))).out;
 }
 /* A card saved without a payment. Each checkout counts once: opening its return address again later must not switch automatic payments back on. */
 async function settleCard(studioId, session, base, acct) {
@@ -886,12 +904,12 @@ async function settleSession(studioId, session, base, acct) {
   if (session.mode === 'setup') return settleCard(studioId, session, base, acct);
   if (session.payment_status === 'paid' && md.studio_id === studioId && md.tip === '1' && md.project_id) {
     // A tip: the amount written down is what Stripe collected.
-    return (await withStudio(studioId, base, api => api.call('tipPaid(a.p, a.amount, a.ref)', { p: md.project_id, amount: session.amount_total, ref: session.payment_intent || session.id }))).out;
+    return (await withStudio(studioId, base, api => api.call('tipPaid(a.p, a.amount, a.ref)', { p: md.project_id, amount: stripeIn(session.amount_total, session.currency), ref: session.payment_intent || session.id }))).out;
   }
   if (session.payment_status !== 'paid' || md.studio_id !== studioId || !md.invoice_id || !md.part_id) return 'ignored';
   // A tip added to this payment was its own line at checkout. The rest has to equal the installment exactly (markPaid checks), and only then is the tip written down.
-  const extra = /^\d{3,6}$/.test(String(md.tip_add || '')) ? Number(md.tip_add) : 0;
-  const r = await withStudio(studioId, base, api => { const out = api.call('markPaid(a.inv, a.part, a.amount, "Card (Stripe)", a.ref)', { inv: md.invoice_id, part: md.part_id, amount: session.amount_total - extra, ref: session.payment_intent || session.id }); if (extra && (out === 'paid' || out === 'already')) api.call('tipPaid(a.p, a.amount, a.ref)', { p: md.project_id, amount: extra, ref: 'tip-' + String(session.payment_intent || session.id).slice(0, 70) }); return out; });
+  const extra = /^\d{3,12}$/.test(String(md.tip_add || '')) ? Number(md.tip_add) : 0;
+  const r = await withStudio(studioId, base, api => { const out = api.call('markPaid(a.inv, a.part, a.amount, "Card (Stripe)", a.ref)', { inv: md.invoice_id, part: md.part_id, amount: stripeIn(session.amount_total, session.currency) - extra, ref: session.payment_intent || session.id }); if (extra && (out === 'paid' || out === 'already')) api.call('tipPaid(a.p, a.amount, a.ref)', { p: md.project_id, amount: extra, ref: 'tip-' + String(session.payment_intent || session.id).slice(0, 70) }); return out; });
   await q('insert into paid_sessions(id, studio_id) values($1,$2) on conflict do nothing', [String(session.id).slice(0, 200), studioId]).catch(() => { });
   // The client ticked "save this card": remember it so later installments can be charged on their due dates.
   if (md.save === '1' && md.project_id && session.customer && session.payment_intent && (r.out === 'paid' || r.out === 'already')) {
@@ -914,7 +932,7 @@ async function runAutopay(api, studioId) {
     // No card, or the Stripe account it was saved in has been disconnected: it is never tried in another account.
     if (!row || (row.acct && !api.cfg.stripeX[row.acct])) { api.call('(p => { if (p && p.autopay) p.autopay.on = false; })(proj(a))', d.projectId); continue; }
     try {
-      const pi = await stripeReq(stripeKeyOf(api.cfg, row.acct), 'POST', '/v1/payment_intents', { amount: String(d.amount), currency: d.currency, customer: row.customer, payment_method: row.pm, off_session: 'true', confirm: 'true', description: d.label.slice(0, 240), 'metadata[studio_id]': studioId, 'metadata[invoice_id]': d.invoiceId, 'metadata[part_id]': d.partId, 'metadata[autopay]': '1' }, `autopay-${d.partId}-${d.attempt}`);
+      const pi = await stripeReq(stripeKeyOf(api.cfg, row.acct), 'POST', '/v1/payment_intents', { amount: stripeOut(d.amount, d.currency), currency: d.currency, customer: row.customer, payment_method: row.pm, off_session: 'true', confirm: 'true', description: d.label.slice(0, 240), 'metadata[studio_id]': studioId, 'metadata[invoice_id]': d.invoiceId, 'metadata[part_id]': d.partId, 'metadata[autopay]': '1' }, `autopay-${d.partId}-${d.attempt}`);
       if (pi.status === 'succeeded') { api.call('markPaid(a.d.invoiceId, a.d.partId, a.d.amount, "Autopay, " + a.d.card, a.ref)', { d, ref: pi.id }); api.call('autoLog(proj(a.projectId), "Charged " + money(a.amount / 100) + " to their saved card", "They turned on automatic payments and it was due", "money")', d); }
       else if (pi.status === 'processing') api.call('autopayResult(a, "unknown")', d);
       else api.call('autopayResult(a.d, "failed", a.why)', { d, why: 'the bank asked for extra verification' });
@@ -1086,6 +1104,7 @@ app.post('/api/in/composio/:studio', limit('cmpin', 240, 6e4), raw({ limit: 5e5 
     if (c && !c.had) await withStudio(sid, baseUrl(req), api => api.call('recordingReady(a)', { title: o.title, at: o.at, url: o.url, key: o.key || o.url, transcript: o.transcript, slot, projectId: o.projectId })); }
   res.json({ received: true, result: o });
 }));
+mountResendIn(app, { q, wrap, limit, raw, crypto, withStudio, studioCfg });
 app.use(json({ limit: 6e6 }));
 
 /* sessions */
@@ -1195,7 +1214,7 @@ app.get('/help-video/:id', limit('helpv', 900, 6e4), wrap(async (req, res) => {
   res.sendBytes(all, 'video/mp4');
 }));
 
-app.get('/api/signup-open', wrap(async (req, res) => { const first = await isFirstRun(); res.json({ open: first || VARS.ALLOW_SIGNUPS === 'true', first, inn: !first && !!(await userOf(req)) }); }));
+app.get('/api/signup-open', wrap(async (req, res) => { const first = await isFirstRun(); bg(REFER.seen(req)); res.json({ open: first || VARS.ALLOW_SIGNUPS === 'true', first, inn: !first && !!(await userOf(req)) }); }));
 app.post('/api/signup', sameSite, limit('signup', 8, 36e5), wrap(async (req, res) => {
   if (!(await signupsOpen())) throw new HttpError(403, 'Sign-ups are closed on this site.');
   const b = req.body || {}, email = String(b.email || '').trim().toLowerCase(), name = String(b.studio || '').trim().slice(0, 80), owner = String(b.name || '').trim().slice(0, 80), pw = String(b.password || ''), tz = validZone(String(b.tz || '')) ? String(b.tz) : defaultZone();
@@ -1210,6 +1229,7 @@ app.post('/api/signup', sameSite, limit('signup', 8, 36e5), wrap(async (req, res
   await q('insert into users(id, studio_id, email, pass, name) values($1,$2,$3,$4,$5)', [userId, studio.id, email, await hashPass(pw), owner]);
   await q('insert into memberships(user_id, studio_id, role) values($1,$2,$3)', [userId, studio.id, 'owner']);
   await seedStudio(studio.id, baseUrl(req), { name, owner, email, tz }, false);   // starts empty; sample data can be loaded from the Home screen
+  await REFER.born(b.ref).catch(e => console.error('referral', e.message));   // never in the way of making an account
   await signedIn(req, res, userId); res.json({ ok: true });
 }));
 async function seedStudio(id, base, who, samples) { await withStudio(id, base, api => api.call("(S = baseState(), stdUnlock('Pipeline'), a.samples && addSampleClients(), Object.assign(S.settings.studio, a.who), S.settings.meta.setup = true, EVENTS.length = 0, ensureTokens(mkToken), tick(), EVENTS.length = 0, true)", { who, samples })); }
@@ -1335,7 +1355,7 @@ async function mePayload(req, cfgHave, have) {
   const asks = [['select id, slug, name from studios where id=$1', [sid]], ['select s.id, s.name, s.slug, m.role from memberships m join studios s on s.id = m.studio_id where m.user_id=$1 order by s.created_at', [req.user.id]], [SECRETS_SQL, [sid]], ['select u.id, u.email, u.name, m.role from memberships m join users u on u.id = m.user_id where m.studio_id=$1 order by u.created_at', [sid]]];
   if (isOwner) asks.push(['select id, url, created_at from hooks where studio_id=$1 order by created_at', [sid]], ['select hash, label, hint, created_at from api_keys where studio_id=$1 order by created_at', [sid]], ['select event, url, status, at from hook_log where studio_id=$1 order by id desc limit 8', [sid]]);
   const [[studio], brands, secretRows, team, hooks, keys, hookLog] = have || await qAll(asks), cfg = cfgHave || await studioCfg(sid, secretRows);
-  const me = { studio, user: { id: req.user.id, email: req.user.email, name: req.user.name, role: req.user.role, access: await accessOf(req), twoStep: !!req.user.totp_on }, base: baseUrl(req), brands, config: Object.assign(pubCfg(cfg), { twilioWa: cfg.twilioWa, outlook: cfg.outlook, outlookAddr: cfg.outlookAddr, metaAds: !!cfg.metaAds, manychat: cfg.manychat, igdm: cfg.igdm, igName: cfg.socIgName, formIn: cfg.formHook && req.user.role === 'owner' ? baseUrl(req) + '/api/in/form/' + sid + '/' + cfg.formHook : '', manychatIn: cfg.manychat && req.user.role === 'owner' ? baseUrl(req) + '/api/in/manychat/' + sid + '/' + cfg.manychatHook : '', twilio: cfg.twilio, twilioFrom: cfg.twilioFrom, twilioIn: cfg.twilio ? baseUrl(req) + '/api/in/twilio/' + sid : '', registrar: cfg.registrar, sendblue: cfg.sendblue, sendblueFrom: cfg.sendblueFrom, sendblueIn: cfg.sendblue && cfg.sendblueHook && req.user.role === 'owner' ? baseUrl(req) + '/api/in/sendblue/' + sid + '/' + cfg.sendblueHook : '', composio: cfg.composio, composioEvents: !!cfg.composioWh, composioZoom: !!cfg.zoomAttach, zoomHears: !!cfg.composioZoom, calendlyAll: !!cfg.calendlyAll, meta: cfg.meta, metaPixel: cfg.metaPixel, gmail: cfg.gmail, gmailUser: cfg.gmailUser, mailNote: cfg.mailNote, mailAt: cfg.mailAt, fromEmail: cfg.fromEmail, stripeWebhook: !!cfg.stripeWh, stripeName: cfg.stripeName, stripeAccts: cfg.stripe && Object.keys(cfg.stripeX).length ? [{ id: '', name: cfg.stripeName || 'Main account' }].concat(Object.entries(cfg.stripeX).map(([id, y]) => ({ id, name: y.name, wh: !!y.wh }))) : [], paypalSandbox: cfg.paypalSandbox, squareSandbox: cfg.squareSandbox, calendly: cfg.calendly, ai: cfg.ai, aiProvider: cfg.aiProvider, aiModel: cfg.aiModel }), hooks: [], keys: [], hookLog: [], team: [], calendar: null };
+  const me = { refer: REFER.sees(req.user, brands), studio, user: { id: req.user.id, email: req.user.email, name: req.user.name, role: req.user.role, access: await accessOf(req), twoStep: !!req.user.totp_on }, base: baseUrl(req), brands, config: Object.assign(pubCfg(cfg), { twilioWa: cfg.twilioWa, outlook: cfg.outlook, outlookAddr: cfg.outlookAddr, metaAds: !!cfg.metaAds, metaLeads: !!cfg.mlToken, metaLeadErr: Number(cfg.mlBad) >= 2 ? cfg.mlErr : '', manychat: cfg.manychat, igdm: cfg.igdm, igName: cfg.socIgName, formIn: cfg.formHook && req.user.role === 'owner' ? baseUrl(req) + '/api/in/form/' + sid + '/' + cfg.formHook : '', manychatIn: cfg.manychat && req.user.role === 'owner' ? baseUrl(req) + '/api/in/manychat/' + sid + '/' + cfg.manychatHook : '', twilio: cfg.twilio, twilioFrom: cfg.twilioFrom, twilioIn: cfg.twilio ? baseUrl(req) + '/api/in/twilio/' + sid : '', registrar: cfg.registrar, sendblue: cfg.sendblue, sendblueFrom: cfg.sendblueFrom, sendblueIn: cfg.sendblue && cfg.sendblueHook && req.user.role === 'owner' ? baseUrl(req) + '/api/in/sendblue/' + sid + '/' + cfg.sendblueHook : '', composio: cfg.composio, composioEvents: !!cfg.composioWh, composioZoom: !!cfg.zoomAttach, zoomHears: !!cfg.composioZoom, calendlyAll: !!cfg.calendlyAll, meta: cfg.meta, metaPixel: cfg.metaPixel, gmail: cfg.gmail, gmailUser: cfg.gmailUser, mailNote: cfg.mailNote, mailAt: cfg.mailAt, fromEmail: cfg.fromEmail, stripeWebhook: !!cfg.stripeWh, stripeName: cfg.stripeName, stripeAccts: cfg.stripe && Object.keys(cfg.stripeX).length ? [{ id: '', name: cfg.stripeName || 'Main account' }].concat(Object.entries(cfg.stripeX).map(([id, y]) => ({ id, name: y.name, wh: !!y.wh }))) : [], paypalSandbox: cfg.paypalSandbox, squareSandbox: cfg.squareSandbox, calendly: cfg.calendly, ai: cfg.ai, aiProvider: cfg.aiProvider, aiModel: cfg.aiModel }), hooks: [], keys: [], hookLog: [], team: [], calendar: null };
   me.version = VERSION;
   // Names only, for everyone: a lead's owner and the person a task is for are picked from this list. Addresses and roles stay with the owner.
   me.people = (team || []).map(u => ({ id: u.id, name: u.name || String(u.email || '').split('@')[0], owner: u.role === 'owner' }));
@@ -1445,7 +1465,7 @@ app.post('/api/secrets', auth, owner, sameSite, wrap(async (req, res) => {
     if (!px && !tok) { await put('meta_pixel', ''); await put('meta_token', ''); }
     else { if (!/^\d{8,20}$/.test(px)) throw new HttpError(400, 'The pixel ID is the long number shown under your pixel\'s name in Meta Events Manager.'); if (tok.length < 40 || tok.length > 600 || /\s/.test(tok)) throw new HttpError(400, 'That access token does not look right. Copy it again from Meta.'); await put('meta_pixel', px); await put('meta_token', tok); }
   }
-  if (typeof b.resend_key === 'string') { const k = b.resend_key.trim(); if (k && k.length < 10) throw new HttpError(400, 'That email key looks too short.'); await put('resend_key', k); }
+  if (typeof b.resend_key === 'string') { const k = b.resend_key.trim(); if (k && k.length < 10) throw new HttpError(400, 'That email key looks too short.'); await put('resend_key', k); await put('resend_wh', ''); await put('resend_whid', ''); }
   if (typeof b.from_email === 'string') { const k = b.from_email.trim(); if (k && !isEmail(k)) throw new HttpError(400, 'Enter the address emails should come from.'); await put('from_email', k); }
   if (typeof b.gmail_user === 'string' && typeof b.gmail_pass === 'string') {
     const user = b.gmail_user.trim().toLowerCase(), pass = b.gmail_pass.replace(/\s+/g, '');
@@ -1499,7 +1519,7 @@ app.post('/api/refund', auth, owner, sameSite, limit('refund', 20, 36e5), wrap(a
   const b = req.body || {}, sid = req.user.studio_id, ask = { invoiceId: String(b.invoiceId || '').slice(0, 60), partId: String(b.partId || '').slice(0, 60), amount: Number(b.amount), left: b.left };
   const r = await withStudio(sid, baseUrl(req), api => ({ d: api.call('refundAsk(a)', ask), cfg: api.cfg })), d = (r.out || {}).d || {}; if (d.error) throw new HttpError(400, d.error);
   const cfg = await studioCfg(sid); if (!cfg.stripeKey) throw new HttpError(400, 'Stripe is not connected any more. Connect it again under Settings, Payments, or refund this in Stripe and record it here.');
-  const at = await stripeWhere(cfg, d.ref, d.acct), rf = await stripeReq(stripeKeyOf(cfg, at.acct), 'POST', '/v1/refunds', { [/^ch_/.test(at.id) ? 'charge' : 'payment_intent']: at.id, amount: String(d.cents), 'metadata[studio_id]': sid, 'metadata[invoice_id]': ask.invoiceId, 'metadata[part_id]': ask.partId }, `refund-${sid}-${ask.partId}-${d.nth}-${d.cents}`);
+  const at = await stripeWhere(cfg, d.ref, d.acct), rf = await stripeReq(stripeKeyOf(cfg, at.acct), 'POST', '/v1/refunds', { [/^ch_/.test(at.id) ? 'charge' : 'payment_intent']: at.id, amount: stripeOut(d.cents, at.currency || d.currency), 'metadata[studio_id]': sid, 'metadata[invoice_id]': ask.invoiceId, 'metadata[part_id]': ask.partId }, `refund-${sid}-${ask.partId}-${d.nth}-${d.cents}`);
   if (['failed', 'canceled'].includes(rf.status)) throw new HttpError(502, 'Stripe could not make this refund. Look at the payment in Stripe.');
   const w = await withStudio(sid, baseUrl(req), api => api.call('refundPart(a.i, a.p, a.n, a.o)', { i: ask.invoiceId, p: ask.partId, n: d.amount, o: { how: 'To their card, through Stripe', ref: rf.id, note: String(b.note || '').slice(0, 200) } }));
   if (w.out) throw new HttpError(500, 'The money is on its way back, but it could not be written down here. Record it by hand with "I already gave it back".'); res.json({ ok: true });
@@ -1534,6 +1554,45 @@ app.post('/api/brands', auth, owner, sameSite, limit('brand', 10, 36e5), wrap(as
   const id = newId('s'); await q('insert into studios(id, slug, name) values($1,$2,$3)', [id, slug, name]); await q('insert into memberships(user_id, studio_id, role) values($1,$2,$3)', [req.user.id, id, 'owner']);
   await seedStudio(id, baseUrl(req), { name, owner: req.user.name || 'Your Name', email: req.user.email, tz, look }, false);
   await q('update sessions set studio_id=$1 where id=$2', [id, req.user.session_id]); res.json({ ok: true });
+}));
+/* Deleting a business, for good. Only its owner can, they type its name, and nobody can delete the only business they have.
+   The business and everybody's way in go first, in one step, so nothing runs for it again. What it kept goes with them, and its files follow:
+   bizSweep runs at once and again from the every-minute job until nothing is left, because a big business takes more than one go.
+   A new table with a studio_id, or one that hangs off such a table, has to be added to bizWipe. */
+const BIZ_TABLES = ['docs', 'secrets', 'api_keys', 'hooks', 'hook_log', 'paid_sessions', 'autopay', 'files', 'assets', 'pending_pay', 'backups', 'sent', 'push_subs', 'oauth_codes', 'oauth_tokens', 'invites', 'text_media', 'form_stats', 'form_files',
+  'galleries', 'gallery_items', 'gallery_lists', 'gallery_visitors', 'gallery_notes', 'gallery_carts', 'gallery_posts', 'site_domains', 'social_posts', 'notes', 'calls', 'call_text', 'team_spaces', 'team_files', 'team_links', 'lr_keys', 'memberships', 'list_mail', 'list_links', 'list_clicks'];
+const bizWipe = sid => [
+  'delete from file_chunks where file_id in (select id from files where studio_id=?1 union select id from form_files where studio_id=?1)',
+  'delete from text_media_chunks where media_id in (select id from text_media where studio_id=?1)',
+  'delete from team_parts where file_id in (select id from team_files where studio_id=?1)',
+  'delete from team_notes where space_id in (select id from team_spaces where studio_id=?1)',
+  ...BIZ_TABLES.map(t => `delete from ${t} where studio_id=?1`), "delete from meta where key='busydays:' || ?1", 'delete from studios where id=?1',
+  // Everyone who worked in it goes on to another business of theirs, if they have one.
+  'update sessions set studio_id=null where studio_id=?1', 'update users set studio_id=(select m.studio_id from memberships m where m.user_id=users.id limit 1) where studio_id=?1 and exists (select 1 from memberships m where m.user_id=users.id)'
+].map(s => VARS.DB.prepare(s).bind(sid));
+async function bizSweep(sid) {
+  const mark = 'gone:' + sid, at = Number(await getMeta(mark)) || 0; if (!at || (await q('select 1 from studios where id=$1', [sid])).length) return;   // never a business that is still there
+  await VARS.DB.batch(bizWipe(sid)); let more = false;   // again, for anything that was being saved at the very moment it was deleted
+  for (const prefix of VARS.GALLERY ? [sid + '/', `team/${sid}/`] : []) for (let i = 0; i < 3; i++) { const l = await VARS.GALLERY.list({ prefix, limit: 900 }); if (l.objects.length) await VARS.GALLERY.delete(l.objects.map(o => o.key)); if (!l.truncated) break; if (i === 2) more = true; }
+  const small = smallStore({ q, HttpError }), ks = await q('select k from gallery_blobs where n=0 and k >= $1 and k < $2 limit 60', [sid + '/', sid + '0']); if (ks.length) { await small.delete(ks.map(x => x.k)); more = more || ks.length === 60; }
+  if (!more && Date.now() - at > 15 * 6e4) await q('delete from meta where key=$1', [mark]);
+}
+const bizGone = async () => { for (const m of await q("select key from meta where key >= 'gone:' and key < 'gone;' limit 3")) await bizSweep(m.key.slice(5)).catch(e => console.error('clearing a deleted business', e.message)); };
+const sameName = s => String(s || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+async function bizMine(req) {
+  const own = await q("select s.id, s.name from memberships m join studios s on s.id = m.studio_id where m.user_id=$1 and m.role='owner'", [req.user.id]), b = own.find(x => x.id === req.params.id);
+  if (!b) throw new HttpError(403, 'Only the owner of a business can delete it.'); if (own.length < 2) throw new HttpError(400, 'This is your only business, so it cannot be deleted. Add another one first.'); return b;
+}
+// What would go, for the window that asks.
+app.get('/api/brands/:id/holds', auth, limit('brandholds', 60, 36e5), wrap(async (req, res) => {
+  const b = await bizMine(req), n = async (sql, p = [b.id]) => Number(((await q(sql, p))[0] || {}).n) || 0;
+  const r = await withStudio(b.id, null, api => api.call("({ clients: S.projects.filter(p => !p.sample && p.status !== 'books').length, invoices: S.invoices.filter(i => !i.sample && i.status !== 'draft').length, signed: S.contracts.filter(c => !c.sample && c.status === 'signed').length, calls: S.appts.filter(a => a.status !== 'cancelled' && a.date >= today()).length })"));
+  res.json(Object.assign({ id: b.id, name: b.name }, r.out, { galleries: await n('select count(*) as n from galleries where studio_id=$1'), autopay: await n('select count(*) as n from autopay where studio_id=$1'), team: await n('select count(*) as n from memberships where studio_id=$1 and user_id<>$2', [b.id, req.user.id]), domains: (await q('select host from site_domains where studio_id=$1', [b.id])).map(x => x.host) }));
+}));
+app.post('/api/brands/:id/delete', auth, sameSite, limit('branddel', 10, 36e5), wrap(async (req, res) => {
+  const b = await bizMine(req); if (sameName((req.body || {}).name) !== sameName(b.name)) throw new HttpError(400, 'That is not the name of this business. Type it the way it is shown.');
+  await lock(b.id, async () => { await bizMine(req); await setMeta('gone:' + b.id, String(Date.now())); await VARS.DB.batch(bizWipe(b.id)); }); REFER.moved();
+  bg(bizSweep(b.id)); res.json({ ok: true, open: req.user.studio_id === b.id });
 }));
 // Money across every business this person owns or manages: days, amounts and states only, no names. Each business is checked against their own login.
 app.get('/api/money/all', auth, staff, limit('moneyall', 120, 36e5), wrap(async (req, res) => {
@@ -1804,6 +1863,78 @@ const twilioMine = req => baseUrl(req) + '/api/in/twilio/' + req.user.studio_id;
 app.get('/api/twilio/replies', auth, owner, limit('twrep', 60, 6e5), wrap(async (req, res) => { const c = await studioCfg(req.user.studio_id); if (!c.twilio) throw new HttpError(400, 'Connect Twilio first.'); res.json(await twilioReplies(c, false, twilioMine(req))); }));
 app.post('/api/twilio/replies', auth, owner, sameSite, limit('twrepset', 20, 6e5), wrap(async (req, res) => { const c = await studioCfg(req.user.studio_id); if (!c.twilio) throw new HttpError(400, 'Connect Twilio first.'); res.json(await twilioReplies(c, true, twilioMine(req))); }));
 app.delete('/api/connect/twilio', auth, owner, sameSite, wrap(async (req, res) => { for (const k of ['twilio_sid', 'twilio_token', 'twilio_from', 'twilio_wa']) await putSecret(req.user.studio_id, k, ''); res.json(await mePayload(req)); }));
+/* ---------- Meta lead forms ----------
+   The studio's own Meta app and token read the answers to its instant forms, every two minutes. Only reading: nothing is written to Meta and no app
+   secret is needed. ml_forms keeps the pages and forms (with each page's own token, sealed like every key); ml_seen keeps how far each form has been read
+   and the ids already taken, so a lead is never brought in twice and none is missed while Meta or the studio's copy was unreachable. */
+const ML_NEED = ['leads_retrieval', 'pages_show_list', 'pages_read_engagement', 'pages_manage_ads'], mlJson = (t, d) => { try { return JSON.parse(t) || d; } catch (e) { return d; } };
+const ML_ASK = 'id,created_time,field_data', ML_ADS = ',ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,platform,is_organic';
+async function mlLook(tok) {
+  const perm = await metaRead('me/permissions', tok); if (perm.net) throw new HttpError(502, perm.why);
+  if (Array.isArray(perm.data) && perm.data.length) { const has = new Set(perm.data.filter(x => x.status === 'granted').map(x => x.permission)), miss = ML_NEED.filter(x => !has.has(x)); if (miss.length) throw new HttpError(400, `This token is missing ${miss.join(', ')}. Generate a new token for the same app with every permission in the list ticked, then paste it here.`); }
+  const pages = [], forms = [], errs = []; let after = '';
+  for (let i = 0; i < 4; i++) { const j = await metaRead('me/accounts?fields=id,name,access_token&limit=100' + (after ? '&after=' + encodeURIComponent(after) : ''), tok); if (j.why) throw new HttpError(j.net ? 502 : 400, j.net ? j.why : 'Meta says: ' + j.why); pages.push(...(j.data || [])); after = j.paging && j.paging.next ? ((j.paging.cursors || {}).after || '') : ''; if (!after) break; }
+  if (!pages.length) throw new HttpError(400, 'This token cannot see a Facebook page yet. In Meta Business Settings, open System users, pick Elevate, press Assign assets, choose Pages, and tick your page. Then generate the token again.');
+  for (const p of pages.slice(0, 20)) {
+    const key = p.access_token || tok, j = await metaRead(`${encodeURIComponent(p.id)}/leadgen_forms?fields=id,name,status,questions&limit=100`, key); if (j.why) { errs.push({ page: String(p.name || p.id).slice(0, 120), why: j.why, net: !!j.net }); continue; }
+    (j.data || []).filter(f => f && f.id && (!f.status || f.status === 'ACTIVE')).slice(0, 100).forEach(f => { const q = {}; (f.questions || []).slice(0, 60).forEach(x => { if (x && x.key) q[String(x.key).slice(0, 120)] = String(x.label || x.key).slice(0, 200); }); forms.push({ id: String(f.id).slice(0, 40), name: String(f.name || 'Form').slice(0, 160), page: String(p.name || '').slice(0, 120), pid: String(p.id), q }); });
+  }
+  if (errs.length && errs.length === Math.min(20, pages.length)) throw new HttpError(errs.every(e => e.net) ? 502 : 400, `Meta says: ${errs[0].why} Check that Elevate has the Ads and Leads options on that page, under Assign assets.`);
+  return { at: Date.now(), pages: pages.slice(0, 20).map(p => ({ id: String(p.id), name: String(p.name || '').slice(0, 120), key: p.access_token || '' })), forms: forms.slice(0, 200), errs: errs.map(e => ({ page: e.page, why: e.why })) };
+}
+async function mlLeads(f, key, since, pages) {
+  const out = []; let ads = ML_ADS, after = '';
+  for (let i = 0; i < (pages || 5); i++) {
+    const path = () => `${encodeURIComponent(f.id)}/leads?fields=${ML_ASK}${ads}&limit=100&filtering=${encodeURIComponent(JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: Math.floor(since / 1000) }]))}${after ? '&after=' + encodeURIComponent(after) : ''}`;
+    let j = await metaRead(path(), key); if (j.why && !j.net && ads) { const a = ads; ads = ''; const k = await metaRead(path(), key); if (k.why) ads = a; else j = k; }   // a token that may not see the ad still gets the answers
+    if (j.why) return { why: j.why, net: j.net }; (j.data || []).forEach(x => { if (x && x.id) out.push(x); }); after = j.paging && j.paging.next ? ((j.paging.cursors || {}).after || '') : ''; if (!after) break;
+  }
+  return { list: out };
+}
+const mlShape = (f, x) => ({ id: String(x.id), at: x.created_time, formId: f.id, form: f.name, platform: String(x.platform || ''), organic: x.is_organic === true || x.is_organic === 'true', ad: x.ad_name, adId: x.ad_id, adset: x.adset_name, adsetId: x.adset_id, campaign: x.campaign_name, campaignId: x.campaign_id,
+  fields: (Array.isArray(x.field_data) ? x.field_data : []).slice(0, 60).map(d => ({ k: String((d || {}).name || ''), q: f.q[(d || {}).name] || String((d || {}).name || '').replace(/_/g, ' '), v: (Array.isArray((d || {}).values) ? d.values : []).map(v => String(v)).join(', ') })) });
+async function mlRun(sid, opt = {}) {
+  const cfg = await studioCfg(sid); if (!cfg.mlToken) return { n: 0, off: true };
+  let c = mlJson(cfg.mlForms, {}); if (opt.fresh || !c.at || Date.now() - c.at > 36e5) { c = await mlLook(cfg.mlToken); await putSecret(sid, 'ml_forms', JSON.stringify(c)); }
+  const seen = mlJson(cfg.mlSeen, {}); seen.from = seen.from || Date.now(); seen.f = seen.f || {}; const took = new Set(seen.ids || []), off = new Set(opt.off || []), got = [], start = Date.now(), next = {}; let why = '', okd = 0;
+  const all = c.forms, chunk = Math.ceil(all.length / 25) || 1, forms = opt.all ? all.slice(0, 40) : all.slice((Math.floor((opt.minute || 0) / 2) % chunk) * 25).slice(0, 25);
+  for (const f of forms) {
+    if (off.has(f.id)) { next[f.id] = start; continue; }   // switched off: what came in meanwhile stays in Meta
+    const key = ((c.pages || []).find(p => p.id === f.pid) || {}).key || cfg.mlToken, r = await mlLeads(f, key, (seen.f[f.id] || seen.from) - 6e5); if (r.why) { why = why || r.why; continue; }
+    okd++; next[f.id] = start; r.list.forEach(x => { const t = Date.parse(x.created_time) || start; if (!took.has(String(x.id)) && t >= seen.from - 6e4) got.push(mlShape(f, x)); });
+  }
+  got.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)); let n = 0;
+  for (let i = 0; i < got.length; i += 50) { const part = got.slice(i, i + 50), r = await withStudio(sid, opt.base || null, api => api.call('metaLeadsIn(a)', { leads: part })); n += Number((r.out || {}).n) || 0; part.forEach(x => took.add(x.id)); }
+  const upd = JSON.stringify({ from: seen.from, f: Object.assign({}, seen.f, next), ids: [...took].slice(-600) }); if (got.length || opt.all || (opt.minute || 0) % 10 === 0) await putSecret(sid, 'ml_seen', upd);   // quiet minutes write nothing
+  if (why && !okd) throw new HttpError(400, 'Meta says: ' + why); return { n, why };
+}
+// Every two minutes, as part of the minute job. When Meta keeps refusing, the owner hears once and it asks once an hour until it works again.
+async function mlWatch(sid, minute, off) {
+  const cfg = await studioCfg(sid); if (!cfg.mlToken) return; const bad = Number(cfg.mlBad) || 0; if (bad >= 5 && minute >= 2 && !VARS.ML_EVERY_RUN) return;
+  try { await mlRun(sid, { minute, off }); if (bad) { await putSecret(sid, 'ml_bad', ''); await putSecret(sid, 'ml_err', ''); } }
+  catch (e) { const say = String(e.message).slice(0, 300); await putSecret(sid, 'ml_bad', String(Math.min(bad + 1, 9))); await putSecret(sid, 'ml_err', say); if (bad === 4) await teamNote(sid, { title: 'Your Meta lead forms stopped coming in', body: `Elevate cannot read them right now. ${say}\n\nYour leads are safe in Meta and come in by themselves once this is fixed. Open Connections, then Meta ads, then Lead forms.`, url: '/app#connections' }); }
+}
+const mlPub = c => ({ at: c.at || 0, pages: (c.pages || []).map(p => p.name), forms: (c.forms || []).map(f => ({ id: f.id, name: f.name, page: f.page, qs: Object.values(f.q || {}).slice(0, 30) })), errs: c.errs || [] });
+app.post('/api/connect/metaforms', auth, owner, sameSite, limit('mlset', 20, 6e5), wrap(async (req, res) => {
+  const sid = req.user.studio_id, cfg = await studioCfg(sid), given = String((req.body || {}).token || '').trim(), tok = given || cfg.mlToken || cfg.metaAdsToken; if (!tok || tok.length < 40 || tok.length > 600 || /\s/.test(tok)) throw new HttpError(400, 'Paste the access token you made in Meta.');
+  const c = await mlLook(tok), seen = mlJson(cfg.mlSeen, {}); await putSecret(sid, 'ml_token', tok); await putSecret(sid, 'ml_forms', JSON.stringify(c)); if (!seen.from) await putSecret(sid, 'ml_seen', JSON.stringify({ from: Date.now(), f: {}, ids: [] })); await putSecret(sid, 'ml_bad', ''); await putSecret(sid, 'ml_err', '');
+  res.json({ me: await mePayload(req), got: mlPub(c) });
+}));
+app.delete('/api/connect/metaforms', auth, owner, sameSite, wrap(async (req, res) => { for (const k of ['ml_token', 'ml_forms', 'ml_seen', 'ml_bad', 'ml_err']) await putSecret(req.user.studio_id, k, ''); res.json(await mePayload(req)); }));
+app.get('/api/metaforms', auth, owner, limit('mlget', 60, 6e5), wrap(async (req, res) => {
+  const sid = req.user.studio_id, cfg = await studioCfg(sid); if (!cfg.mlToken) return res.json({ forms: [], off: true }); let c = mlJson(cfg.mlForms, {});
+  if (req.query.fresh === '1') { c = await mlLook(cfg.mlToken); await putSecret(sid, 'ml_forms', JSON.stringify(c)); } res.json(mlPub(c));
+}));
+const mlOffNow = async sid => ((await withStudio(sid, null, api => api.call('mlOff()'))).out) || [];
+app.post('/api/metaforms/check', auth, owner, sameSite, limit('mlck', 30, 6e5), wrap(async (req, res) => { const sid = req.user.studio_id, r = await mlRun(sid, { all: true, fresh: true, off: await mlOffNow(sid), base: baseUrl(req) }); await putSecret(sid, 'ml_bad', ''); await putSecret(sid, 'ml_err', ''); res.json({ n: r.n, why: r.why || '', me: await mePayload(req) }); }));
+// Older answers, once, when the owner asks. Meta keeps them for 90 days. Nobody is emailed and no workflow starts.
+app.post('/api/metaforms/past', auth, owner, sameSite, limit('mlpast', 10, 36e5), wrap(async (req, res) => {
+  const sid = req.user.studio_id, cfg = await studioCfg(sid), days = [7, 30, 90].includes(Number((req.body || {}).days)) ? Number(req.body.days) : 30; if (!cfg.mlToken) throw new HttpError(400, 'Connect your lead forms first.');
+  const c = mlJson(cfg.mlForms, {}), off = new Set(await mlOffNow(sid)), got = []; let why = ''; for (const f of (c.forms || []).filter(x => !off.has(x.id)).slice(0, 25)) { const r = await mlLeads(f, ((c.pages || []).find(p => p.id === f.pid) || {}).key || cfg.mlToken, Date.now() - days * 864e5, 8); if (r.why) { why = why || r.why; continue; } r.list.forEach(x => got.push(mlShape(f, x))); }
+  if (!got.length && why) throw new HttpError(400, 'Meta says: ' + why); got.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)); let n = 0; const list = got.slice(-1000);
+  for (let i = 0; i < list.length; i += 100) n += Number(((await withStudio(sid, baseUrl(req), api => api.call('metaLeadsIn(a)', { leads: list.slice(i, i + 100), quiet: true }))).out || {}).n) || 0;
+  const now = mlJson((await studioCfg(sid)).mlSeen, {}); now.ids = [...new Set((now.ids || []).concat(list.map(x => x.id)))].slice(-600); now.from = now.from || Date.now(); await putSecret(sid, 'ml_seen', JSON.stringify(now)); res.json({ n, found: got.length });
+}));
 /* What each ad cost, read from the studio's own Meta ad account. Nothing about a client is sent to Meta here: it is a read of ad names and spend. */
 app.get('/api/ads', auth, staff, limit('ads', 40, 6e5), wrap(async (req, res) => {
   const cfg = await studioCfg(req.user.studio_id), day = v => (/^\d{4}-\d\d-\d\d$/.test(String(v || '')) ? String(v) : ''), since = day(req.query.since), until = day(req.query.until);
@@ -1840,18 +1971,26 @@ app.post('/api/hub/logins', auth, staff, sameSite, wrap(async (req, res) => {
 app.post('/api/list/test', auth, staff, sameSite, limit('testmail', 20, 36e5), wrap(async (req, res) => {
   const acc = await accessOf(req); if (acc && !acc.pages.includes('messages')) throw new HttpError(403, 'Your login cannot send email.');
   const b = req.body || {}, cfg = await studioCfg(req.user.studio_id), subject = String(b.subject || '').trim().slice(0, 300), text = String(b.body || '').slice(0, 20000); if (!cfg.email && !cfg.bulk) throw new HttpError(400, 'Connect your email first, under Setup, Settings.'); if (!subject || !text.trim()) throw new HttpError(400, 'Write a subject and a message first.');
-  const [s] = await q('select name from studios where id=$1', [req.user.studio_id]), first = String(req.user.name || '').trim().split(/\s+/)[0] || 'there', put = t => t.replace(/\{\{\s*first\s*\}\}/g, first).replace(/\{\{\s*name\s*\}\}/g, req.user.name || 'there');
-  const r = await sendOne(cfg.bulk || cfg, { name: s.name, email: '' }, { to: req.user.email, subject: '[Test] ' + put(subject), body: put(text) + '\n\n(Your business name, mailing address and an unsubscribe link go here.)' }); if (r.status !== 'sent') throw new HttpError(400, r.error || 'It could not be sent.'); res.json({ to: req.user.email });
+  const [s] = await q('select name from studios where id=$1', [req.user.studio_id]), first = String(req.user.name || '').trim().split(/\s+/)[0] || 'there', last = String(req.user.name || '').trim().split(/\s+/).slice(1).pop() || '', put = t => t.replace(/\{\{\s*first\s*(\|[^{}]{0,40})?\}\}/g, first).replace(/\{\{\s*last\s*\}\}/g, last).replace(/\{\{\s*email\s*\}\}/g, req.user.email).replace(/\{\{\s*name\s*\}\}/g, req.user.name || 'there');
+  const r = await sendOne(cfg.bulk || cfg, { name: s.name, email: '', from: await fromOf(req.user.studio_id) }, { to: req.user.email, subject: '[Test] ' + put(subject), body: put(text) + '\n{foot}\n(Your business name, mailing address and an unsubscribe link go here.)' }); if (r.status !== 'sent') throw new HttpError(400, r.error || 'It could not be sent.'); res.json({ to: req.user.email });
 }));
+const listMail = mountListMail(app, { q, qAll, wrap, limit, auth, staff, owner, sameSite, rid, sha, withStudio, studioCfg, putSecret, baseUrl, accessOf, emailHtml, bg, dot: () => DOT, RESEND_URL, test: () => !!VARS.RESEND_API_URL });
 /* ---------- the email list's sign-up page and the unsubscribe link ---------- */
-app.get('/subscribe/:slug', page('subscribe.html')); app.get('/unsubscribe/:token', page('subscribe.html'));
+app.get('/subscribe/:slug', page('subscribe.html')); app.get('/unsubscribe/:token', page('subscribe.html')); app.get('/confirm/:token', page('subscribe.html'));
 app.get('/api/public/subscribe/:slug', limit('pget', 120, 6e4), wrap(async (req, res) => { const s = await studioBySlug(req.params.slug), r = await seeStudio(s.id, baseUrl(req), SEE.look, api => api.call('lookInfo()')).catch(() => null); res.json({ studio: s.name, look: (r && r.out) || null }); }));
 app.post('/api/public/subscribe/:slug', limit('subscribe', 20, 36e5), wrap(async (req, res) => {
   const s = await studioBySlug(req.params.slug), b = req.body || {}; if (b.website) return res.json({ ok: true });   // a box people cannot see; only a robot fills it
-  const r = await withStudio(s.id, baseUrl(req), api => api.call('subscribeOp(a)', { email: b.email, name: b.name, source: 'Sign-up form' })); if (r.out.error) throw new HttpError(400, r.out.error); res.json({ ok: true });
+  const r = await withStudio(s.id, baseUrl(req), api => api.call('subscribeOp(a)', { email: b.email, name: b.name, source: 'Sign-up form' })); if (r.out.error) throw new HttpError(400, r.out.error); if (!r.out.ask) return res.json({ ok: true });
+  const cfg = await studioCfg(s.id), base = baseUrl(req), a = r.out.ask; if (!cfg.email && !cfg.bulk) { await withStudio(s.id, base, api => api.call('confirmOp(a)', a.token)); return res.json({ ok: true }); }
+  if (a.send) { const m = await sendOne(cfg.bulk || cfg, { name: s.name, email: '', from: a.from }, { to: a.to, subject: 'Please confirm your email', body: `Hi ${a.first},\n\nPress the button to join the ${s.name} email list.\n\n[button:Yes, sign me up](${base}/confirm/${a.token})\n\nIf you did not ask for this, do nothing and you will not hear from us again.` }); if (m.status !== 'sent') throw new HttpError(400, 'The confirmation email could not be sent. Try again in a minute.'); }
+  res.json({ ok: true, ask: true });
 }));
+app.post('/api/public/confirm/:token', limit('subscribe', 60, 36e5), wrap(async (req, res) => { const tok = String(req.params.token || ''), r = await withStudio(studioOfToken(tok), baseUrl(req), api => api.call('confirmOp(a)', tok)).catch(() => null); if (!r || r.out.error) throw new HttpError(404, 'This link is not valid.'); res.json(r.out); }));
+// What someone can choose about the emails they get. The code in their own link is the key; it opens only their choices.
+app.get('/api/public/prefs/:token', limit('pget', 120, 6e4), wrap(async (req, res) => { const tok = String(req.params.token || ''), r = await withStudio(studioOfToken(tok), baseUrl(req), api => api.call('prefsGet(a)', tok)).catch(() => null); if (!r || !r.out || r.out.error) throw new HttpError(404, 'This link is not valid.'); res.json(r.out); }));
+app.post('/api/public/prefs/:token', limit('subscribe', 60, 36e5), wrap(async (req, res) => { const tok = String(req.params.token || ''), b = req.body || {}, r = await withStudio(studioOfToken(tok), baseUrl(req), api => api.call('prefsOp(a)', { tok, topics: b.topics, why: b.why, back: b.back === true })).catch(() => null); if (!r || r.out.error) throw new HttpError(404, 'This link is not valid.'); res.json(r.out); }));
 app.post('/api/public/unsubscribe/:token', limit('subscribe', 60, 36e5), wrap(async (req, res) => {
-  const tok = String(req.params.token || ''), r = await withStudio(studioOfToken(tok), baseUrl(req), api => api.call('unsubscribeOp(a)', tok)).catch(() => null); if (!r || r.out.error) throw new HttpError(404, 'This link is not valid.'); res.json(r.out);
+  const tok = String(req.params.token || ''), r = await withStudio(studioOfToken(tok), baseUrl(req), api => api.call('unsubscribeOp(a)', tok)).catch(() => null); if (!r || r.out.error) throw new HttpError(404, 'This link is not valid.'); await listMail.left(studioOfToken(tok), req.query.m); res.json(r.out);
 }));
 /* ---------- agreements with contractors (associates, second shooters, editors) ---------- */
 // The page a contractor signs on. It has no login; its link opens that one agreement and nothing else.
@@ -1867,7 +2006,7 @@ app.post('/api/agreements/:id/send', auth, staff, sameSite, limit('agsend', 40, 
   const acc = await accessOf(req); if (acc && (!acc.pages.includes('money') || acc.own)) throw new HttpError(403, 'Your role does not include team agreements.');
   const o = (await withStudio(req.user.studio_id, baseUrl(req), api => api.call('agreementSend(a)', { id: String(req.params.id), base: baseUrl(req) }))).out; if (!o || o.error) throw new HttpError(400, (o && o.error) || 'That agreement was not found.');
   let emailed = false; try { const cfg = await studioCfg(req.user.studio_id), [st] = await q('select id, name, slug from studios where id=$1', [req.user.studio_id]);
-    if (cfg.email || cfg.gmail) { const r = await sendOne(cfg, Object.assign({}, st, { email: req.user.email }), { to: o.to, subject: `${st.name}: ${o.title} to sign`, body: `Hi ${String(o.name || 'there').split(' ')[0]},\n\nHere is the agreement for our work together. Please read it and sign at this link:\n\n${o.link}\n\nThank you,\n${req.user.name || st.name}` }); emailed = !!(r && r.ok !== false); } } catch (e) { console.error('agreement email', e.message); }
+    if (cfg.email || cfg.gmail) { const r = await sendOne(cfg, Object.assign({}, st, { email: req.user.email, from: await fromOf(req.user.studio_id) }), { to: o.to, subject: `${st.name}: ${o.title} to sign`, body: `Hi ${String(o.name || 'there').split(' ')[0]},\n\nHere is the agreement for our work together. Please read it and sign at this link:\n\n${o.link}\n\nThank you,\n${req.user.name || st.name}` }); emailed = !!(r && r.ok !== false); } } catch (e) { console.error('agreement email', e.message); }
   res.json({ link: o.link, emailed });
 }));
 
@@ -2082,29 +2221,31 @@ app.post('/api/public/guide/:token', limit('form', 12, 6e5), wrap(async (req, re
   if (b.website_url || (!loose && st.age < 1500)) return res.json({ ok: true });
   const r = await withStudio(studioOfToken(t), baseUrl(req), api => api.call('guidePick(a)', { t, b })); if (r.out.error) throw new HttpError(400, r.out.error); res.json({ ok: true });
 }));
+const tipWhy = async sid => (await withStudio(sid, null, api => api.call('tipSay()'))).out;
 app.post('/api/public/portal/:token/checkout', limit('pay', 20, 6e5), wrap(async (req, res) => {
   const token = req.params.token; if (!tokenOk(token)) throw new HttpError(404, 'This link is not valid.');
   const b = req.body || {}, provider = ['paypal', 'square'].includes(b.provider) ? b.provider : 'stripe', sid = studioOfToken(token), cfg = await studioCfg(sid), base = baseUrl(req);
   if (!cfg[provider]) throw new HttpError(400, 'That way to pay is not set up for this studio yet.'); await portalOpenTo(req, token);
   const r = await withStudio(sid, base, api => api.call('payable(a.t, a.i, a.p)', { t: token, i: String(b.invoiceId || ''), p: String(b.partId || '') }));
   const pay = r.out; if (!pay) throw new HttpError(400, 'That payment is not available. It may already be paid.'); if (pay.over) throw new HttpError(400, pay.over);
+  if (pay.takes && !pay.takes.includes(provider)) throw new HttpError(400, `${provider === 'paypal' ? 'PayPal' : 'Square'} does not take ${pay.currency.toUpperCase()}. Choose another way to pay.`);
   if (pay.must && cfg.stripe && (provider !== 'stripe' || b.save !== true)) throw new HttpError(400, 'This booking is paid with automatic card payments. Tick the box that says so, then pay by card.');
   const cents = Math.round(pay.amount * 100), back = `${base}/p/${token}`, pend = (id, ref) => q('insert into pending_pay(id, studio_id, provider, ref, invoice_id, part_id, amount) values($1,$2,$3,$4,$5,$6,$7)', [id, sid, provider, ref, pay.invoiceId, pay.partId, cents]);
   if (provider === 'paypal') {
-    const o = await paypalReq(cfg, 'POST', '/v2/checkout/orders', { intent: 'CAPTURE', purchase_units: [{ reference_id: pay.partId, description: pay.label.slice(0, 120), amount: { currency_code: pay.currency.toUpperCase(), value: (cents / 100).toFixed(2) } }], payment_source: { paypal: { experience_context: { return_url: back + '?pp=1', cancel_url: back, user_action: 'PAY_NOW', shipping_preference: 'NO_SHIPPING', brand_name: pay.label.split(':')[0].slice(0, 120) } } } });
+    const o = await paypalReq(cfg, 'POST', '/v2/checkout/orders', { intent: 'CAPTURE', purchase_units: [{ reference_id: pay.partId, description: pay.label.slice(0, 120), amount: { currency_code: pay.currency.toUpperCase(), value: (cents / 100).toFixed(PP_WHOLE.has(curUp(pay.currency)) ? 0 : 2) } }], payment_source: { paypal: { experience_context: { return_url: back + '?pp=1', cancel_url: back, user_action: 'PAY_NOW', shipping_preference: 'NO_SHIPPING', brand_name: pay.label.split(':')[0].slice(0, 120) } } } });
     const link = o.ok && (o.j.links || []).find(l => l.rel === 'payer-action' || l.rel === 'approve'); if (!link || !o.j.id) throw new HttpError(502, 'PayPal did not start the payment: ' + String(o.j.message || o.status).slice(0, 160));
     await pend(String(o.j.id), String(o.j.id)); return res.json({ url: link.href });
   }
   if (provider === 'square') {
-    const id = 'sq_' + rid(18), o = await squareReq(cfg, 'POST', '/v2/online-checkout/payment-links', { idempotency_key: id, quick_pay: { name: pay.label.slice(0, 255), price_money: { amount: cents, currency: pay.currency.toUpperCase() }, location_id: cfg.squareLocation }, checkout_options: { redirect_url: `${back}?sq=${id}` } });
+    const id = 'sq_' + rid(18), o = await squareReq(cfg, 'POST', '/v2/online-checkout/payment-links', { idempotency_key: id, quick_pay: { name: pay.label.slice(0, 255), price_money: { amount: squareOut(cents, pay.currency), currency: pay.currency.toUpperCase() }, location_id: cfg.squareLocation }, checkout_options: { redirect_url: `${back}?sq=${id}` } });
     const pl = o.ok && o.j.payment_link; if (!pl || !pl.url || !pl.order_id) throw new HttpError(502, 'Square did not start the payment: ' + String(((o.j.errors || [])[0] || {}).detail || o.status).slice(0, 160));
     await pend(id, String(pl.order_id)); return res.json({ url: pl.url });
   }
-  const params = { mode: 'payment', 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': pay.currency, 'line_items[0][price_data][unit_amount]': String(cents), 'line_items[0][price_data][product_data][name]': pay.label.slice(0, 240),
+  const params = { mode: 'payment', 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': pay.currency, 'line_items[0][price_data][unit_amount]': stripeOut(cents, pay.currency), 'line_items[0][price_data][product_data][name]': pay.label.slice(0, 240),
     success_url: `${back}?paid={CHECKOUT_SESSION_ID}`, cancel_url: back, 'metadata[studio_id]': sid, 'metadata[invoice_id]': pay.invoiceId, 'metadata[part_id]': pay.partId, 'metadata[project_id]': pay.projectId, 'payment_intent_data[description]': pay.label.slice(0, 240) };
   const tipCents = b.tip == null || b.tip === '' || pay.payer ? 0 : Math.round(Number(b.tip) * 100);
-  if (tipCents) { const tip = (await withStudio(sid, base, api => api.call('tipable(a.t, a.c, a.i, a.p)', { t: token, c: tipCents, i: pay.invoiceId, p: pay.partId }))).out; if (!tip) throw new HttpError(400, 'Enter a tip between $1 and $5,000.');
-    Object.assign(params, { 'line_items[1][quantity]': '1', 'line_items[1][price_data][currency]': pay.currency, 'line_items[1][price_data][unit_amount]': String(tip.amount), 'line_items[1][price_data][product_data][name]': 'Tip, this time only', 'metadata[tip_add]': String(tip.amount) }); }
+  if (tipCents) { const tip = (await withStudio(sid, base, api => api.call('tipable(a.t, a.c, a.i, a.p)', { t: token, c: tipCents, i: pay.invoiceId, p: pay.partId }))).out; if (!tip) throw new HttpError(400, await tipWhy(sid));
+    Object.assign(params, { 'line_items[1][quantity]': '1', 'line_items[1][price_data][currency]': pay.currency, 'line_items[1][price_data][unit_amount]': stripeOut(tip.amount, pay.currency), 'line_items[1][price_data][product_data][name]': 'Tip, this time only', 'metadata[tip_add]': String(tip.amount) }); }
   if (pay.by && pay.by < Date.now() + 23 * 36e5) params.expires_at = String(Math.floor(Math.max(pay.by, Date.now() + 31 * 6e4) / 1000));   // Stripe allows no less than half an hour
   if (b.save === true && !pay.payer) Object.assign(params, { customer_creation: 'always', 'payment_intent_data[setup_future_usage]': 'off_session', 'metadata[save]': '1' });
   if (isEmail(pay.email) && !/@example\./i.test(pay.email)) params.customer_email = pay.email;
@@ -2129,8 +2270,8 @@ app.post('/api/public/portal/:token/tip', limit('pay', 20, 6e5), wrap(async (req
   const token = req.params.token; if (!tokenOk(token)) throw new HttpError(404, 'This link is not valid.');
   const sid = studioOfToken(token), cfg = await studioCfg(sid), base = baseUrl(req); if (!cfg.stripe) throw new HttpError(400, 'Tips are not set up for this studio.'); await portalOpenTo(req, token);
   const cents = Math.round(Number((req.body || {}).amount) * 100);
-  const tip = (await withStudio(sid, base, api => api.call('tipable(a.t, a.c)', { t: token, c: cents }))).out; if (!tip) throw new HttpError(400, 'Enter a tip between $1 and $5,000.');
-  const back = `${base}/p/${token}`, params = { mode: 'payment', 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': tip.currency, 'line_items[0][price_data][unit_amount]': String(tip.amount), 'line_items[0][price_data][product_data][name]': tip.label.slice(0, 240),
+  const tip = (await withStudio(sid, base, api => api.call('tipable(a.t, a.c)', { t: token, c: cents }))).out; if (!tip) throw new HttpError(400, await tipWhy(sid));
+  const back = `${base}/p/${token}`, params = { mode: 'payment', 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': tip.currency, 'line_items[0][price_data][unit_amount]': stripeOut(tip.amount, tip.currency), 'line_items[0][price_data][product_data][name]': tip.label.slice(0, 240),
     success_url: `${back}?paid={CHECKOUT_SESSION_ID}`, cancel_url: back, 'metadata[studio_id]': sid, 'metadata[project_id]': tip.projectId, 'metadata[tip]': '1', 'payment_intent_data[description]': tip.label.slice(0, 240), submit_type: 'pay' };
   if (isEmail(tip.email) && !/@example\./i.test(tip.email)) params.customer_email = tip.email;
   const s = await stripeReq(stripeKeyOf(cfg, tip.acct), 'POST', '/v1/checkout/sessions', params);
@@ -2149,7 +2290,7 @@ app.post('/api/public/portal/:token/confirm', limit('pay', 20, 6e5), wrap(async 
     if (o.j.status === 'COMPLETED' && c && Math.round(Number(c.amount.value) * 100) === p.amount) result = await settle(p, 'PayPal', c.id);
   } else if (typeof b.square === 'string' && /^sq_[A-Za-z0-9_-]{10,60}$/.test(b.square) && cfg.square) {
     const [p] = await q("select * from pending_pay where id=$1 and studio_id=$2 and provider='square'", [b.square, sid]); if (!p) throw new HttpError(400, 'That payment could not be checked.');
-    const o = await squareReq(cfg, 'GET', `/v2/orders/${encodeURIComponent(p.ref)}`), ord = o.j.order || {}, tenders = ord.tenders || [], got = tenders.reduce((n, t) => n + Number((t.amount_money || {}).amount || 0), 0);
+    const o = await squareReq(cfg, 'GET', `/v2/orders/${encodeURIComponent(p.ref)}`), ord = o.j.order || {}, tenders = ord.tenders || [], got = tenders.reduce((n, t) => n + squareIn(Number((t.amount_money || {}).amount || 0), (t.amount_money || {}).currency), 0);
     if (['OPEN', 'COMPLETED'].includes(ord.state) && tenders.length && got >= p.amount) result = await settle(p, 'Square', tenders[0].id || ord.id);
   } else throw new HttpError(400, 'That payment could not be checked.');
   const r = await portal(req); res.json({ state: r.out.slice, result });
@@ -2680,6 +2821,13 @@ app.post('/api/problem/send', auth, staff, sameSite, limit('probsend', 10, 864e5
   const r = await fetch(hook, { method: 'POST', body: new URLSearchParams({ what: `Automatic error report, seen ${p.n} time${p.n === 1 ? '' : 's'}: ${p.text}`, where: { app: 'In the app', client: 'On a client page', server: 'On the server', job: 'In the every-minute job' }[p.kind] || 'Elevate', contact: (req.body || {}).mail ? req.user.email : '', version: p.v, website: '' }), signal: AbortSignal.timeout(8000) }).catch(() => null); if (!r || !r.ok) throw new HttpError(400, 'The report could not be sent. Try again in a minute.');
   const now = await probList(), m = now.find(x => x.id === p.id); if (m) m.sent = true; await setMeta('problems', JSON.stringify(now)); res.json({ ok: true, problems: req.user.role === 'owner' ? now : undefined });
 }));
+// A problem somebody describes in their own words. Nothing is added that they did not see: the screen, the browser and, when they ticked it, their email.
+app.post('/api/problem/tell', auth, sameSite, limit('probtell', 20, 864e5), wrap(async (req, res) => {
+  const b = req.body || {}, line = (v, n) => String(v || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, n), what = String(b.what || '').trim().slice(0, 2500), hook = PROB_HOOK();
+  if (what.length < 5) throw new HttpError(400, 'Add a sentence about what went wrong.'); if (!hook) throw new HttpError(400, 'Sending is switched off for this copy.');
+  const r = await fetch(hook, { method: 'POST', body: new URLSearchParams({ what, where: [line(b.where, 90), line(b.using, 40)].filter(Boolean).join(', '), contact: b.mail ? req.user.email : '', version: VERSION, website: '' }), signal: AbortSignal.timeout(8000) }).catch(() => null);
+  if (!r || !r.ok) throw new HttpError(400, 'That did not send. Try again in a minute.'); res.json({ ok: true });
+}));
 app.post('/api/problem/clear', auth, owner, sameSite, limit('probclear', 30, 36e5), wrap(async (req, res) => { await setMeta('problems', '[]'); res.json({ problems: [] }); }));
 app.get('/api/status', auth, owner, wrap(async (req, res) => {
   const sid = req.user.studio_id, day = new Date(Date.now() - 864e5).toISOString();
@@ -2699,7 +2847,7 @@ app.get('/api/status/db', auth, owner, limit('dbwhere', 60, 36e5), wrap(async (r
 app.post('/api/status/check-update', auth, owner, sameSite, limit('upd', 12, 36e5), wrap(async (req, res) => { let error = ''; try { if (!(await checkUpdate())) error = 'This copy has no update address set.'; } catch (e) { error = 'The update address could not be read: ' + String(e.message || e).slice(0, 100); } res.json({ update: await updateFor(), error }); }));
 app.post('/api/status/test-email', auth, owner, sameSite, limit('testmail', 10, 36e5), wrap(async (req, res) => {
   const cfg = await studioCfg(req.user.studio_id); if (!cfg.email) throw new HttpError(400, 'Email is not connected yet. Settings, then Email.');
-  const [st] = await q('select name from studios where id=$1', [req.user.studio_id]), r = await sendOne(cfg, { name: st.name, email: '' }, { to: req.user.email, subject: 'Test email from your CRM', body: 'This is a test. If you are reading it, your CRM can send email.' });
+  const [st] = await q('select name from studios where id=$1', [req.user.studio_id]), r = await sendOne(cfg, { name: st.name, email: '', from: await fromOf(req.user.studio_id) }, { to: req.user.email, subject: 'Test email from your CRM', body: 'This is a test. If you are reading it, your CRM can send email.' });
   if (r.status !== 'sent') throw new HttpError(400, r.error || 'The test email was not sent.'); res.json({ ok: true, to: req.user.email });
 }));
 app.post('/api/backup', auth, owner, sameSite, limit('backup', 20, 36e5), wrap(async (req, res) => {
@@ -2708,13 +2856,15 @@ app.post('/api/backup', auth, owner, sameSite, limit('backup', 20, 36e5), wrap(a
   res.json({ backups: await backupList(sid) });
 }));
 // A backup as one file to keep somewhere else. It holds the studio's data and no passwords or connection keys.
-app.get('/api/backup/:day', auth, owner, wrap(async (req, res) => {
-  const sid = req.user.studio_id, day = req.params.day; if (day !== 'now' && !backupDay(day)) throw new HttpError(404, 'That backup is no longer there.');
+const backupSend = async (res, sid, day) => {
+  if (day !== 'now' && !backupDay(day)) throw new HttpError(404, 'That backup is no longer there.');
   const rows = day === 'now' ? await q('select key, body, 1 as ver from docs where studio_id=$1', [sid]) : await q('select key, body, 1 as ver from backups where studio_id=$1 and day=$2', [sid, day]);
   const { text } = readDocs(rows); if (!text.settings) throw new HttpError(404, 'That backup is no longer there.');
   const [st] = await q('select id, name from studios where id=$1', [sid]), name = `crm-backup-${st.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'studio'}-${day === 'now' ? new Date().toISOString().slice(0, 10) : day}.json`;
   res.set({ 'Content-Disposition': `attachment; filename="${name}"` }).sendRaw(`{"app":"wedding-studio-crm","version":${JSON.stringify(VERSION)},"made":${JSON.stringify(new Date().toISOString())},"studio":${JSON.stringify({ id: st.id, name: st.name })},"docs":{${Object.keys(text).filter(k => KEYS.includes(k)).map(k => JSON.stringify(k) + ':' + text[k]).join(',')}}}`);
-}));
+};
+app.get('/api/backup/:day', auth, owner, wrap((req, res) => backupSend(res, req.user.studio_id, req.params.day)));
+app.get('/api/brands/:id/backup', auth, limit('brandbk', 20, 36e5), wrap(async (req, res) => backupSend(res, (await bizMine(req)).id, 'now')));
 app.post('/api/backup/:day/restore', auth, owner, sameSite, limit('restore', 10, 36e5), wrap(async (req, res) => { if (!backupDay(req.params.day)) throw new HttpError(404, 'That backup is no longer there.'); await restoreBackup(req.user.studio_id, req.params.day); res.json({ ok: true }); }));
 // Restore from a backup file, for moving to a new install. Links inside the data are re-pointed at this studio.
 app.post('/api/backup-upload', auth, owner, sameSite, limit('restore', 10, 36e5), raw({ limit: 60e6 }), wrap(async (req, res) => {
@@ -2942,13 +3092,15 @@ const GALS = mountGalleries(app, { bg, owner, social: { cfg: studioCfg, run: com
     create: async (sid, base, d) => (await withStudio(sid, base, api => api.call('orderCreate(a)', d))).out, view: async (sid, d) => (await seeStudio(sid, null, SEE.orders, api => api.call('orderView(a)', d))).out, allows: async (sid, d) => (await seeStudio(sid, null, SEE.orders, api => api.call('orderAllows(a)', d))).out,
     settle: (sid, session, base) => settleOrder(sid, session, base), session: async (sid, id) => stripeReq((await studioCfg(sid)).stripeKey, 'GET', '/v1/checkout/sessions/' + encodeURIComponent(id)),
     checkout: async (sid, o) => { const cfg = await studioCfg(sid); if (!cfg.stripe) throw new HttpError(400, 'The store is closed.');
-      const params = { mode: 'payment', 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': o.currency, 'line_items[0][price_data][unit_amount]': String(o.total), 'line_items[0][price_data][product_data][name]': String(o.label).slice(0, 240), success_url: `${o.back}&paid={CHECKOUT_SESSION_ID}`, cancel_url: o.cancel, 'metadata[studio_id]': sid, 'metadata[order_id]': o.id, 'payment_intent_data[description]': String(o.label).slice(0, 240) };
-      if (o.print) params['shipping_address_collection[allowed_countries][0]'] = 'US'; if (isEmail(o.email) && !/@example\./i.test(o.email)) params.customer_email = o.email;
+      const params = {}, post = o.post || 0; [[o.total - post, String(o.label).slice(0, 240)], [post, 'Shipping']].filter(x => x[0] > 0).forEach((x, i) => Object.assign(params, { [`line_items[${i}][quantity]`]: '1', [`line_items[${i}][price_data][currency]`]: o.currency, [`line_items[${i}][price_data][unit_amount]`]: stripeOut(x[0], o.currency), [`line_items[${i}][price_data][product_data][name]`]: x[1] }));
+      Object.assign(params, { mode: 'payment', success_url: `${o.back}&paid={CHECKOUT_SESSION_ID}`, cancel_url: o.cancel, 'metadata[studio_id]': sid, 'metadata[order_id]': o.id, 'payment_intent_data[description]': String(o.label).slice(0, 240) });
+      if (o.print) o.ship.forEach((c, i) => { params[`shipping_address_collection[allowed_countries][${i}]`] = c; }); if (isEmail(o.email) && !/@example\./i.test(o.email)) params.customer_email = o.email;
       const s = await stripeReq(cfg.stripeKey, 'POST', '/v1/checkout/sessions', params); if (!/^https:\/\//.test(String(s.url || '')) && !VARS.STRIPE_API_URL) throw new HttpError(502, 'The payment service did not return a checkout page.'); return s.url; } },
   sendLink: async (sid, base, d) => (await withStudio(sid, base, api => api.call('galleryEmail(a)', d))).out,
   selection: async (sid, base, d) => (await withStudio(sid, base, api => api.call('gallerySelection(a)', d))).out,
   proofed: async (sid, base, d) => (await withStudio(sid, base, api => api.call('galleryProof(a)', d))).out });
 const storeNow = () => { const small = smallStore({ q, HttpError }); return VARS.GALLERY ? bothStores(VARS.GALLERY, small) : small; };
+const REFER = mountRefer(app, { q, getMeta, setMeta, auth, sameSite, limit, wrap, HttpError, baseUrl, VERSION, vars: () => VARS });
 const TEAMF = mountTeamFiles(app, { q, sameSite, limit, wrap, HttpError, rid, bucket: () => VARS.GALLERY || null, userOf, accessOf, seeSet, baseUrl,
   teamOf: async (sid, email) => (await withStudio(sid, null, api => api.call('teamOf(a)', email))).out, projectOk: async (sid, pid) => !!(await withStudio(sid, null, api => api.call('!!proj(a)', pid))).out,
   face: async sid => (await seeStudio(sid, null, SEE.look, api => api.call('({ name: S.settings.studio.name, look: clientLook() })'))).out,
@@ -2986,19 +3138,23 @@ async function nudgeCarts() {
   for (const c of rows) { await q('update gallery_carts set nudged=1 where gallery_id=$1 and email=$2', [c.gallery_id, c.email]); const [g] = await q('select name, project_id, token, live from galleries where id=$1', [c.gallery_id]); if (!g || !g.live) continue;
     await withStudio(c.studio_id, c.base || null, api => api.call('cartNudge(a)', { projectId: g.project_id, email: c.email, gallery: g.name, n: c.n, url: `${c.base}/g/${g.token}` })).catch(e => console.error('cart reminder failed', e.message)); }
 }
+let referDone = false;
 async function everyMinute(when) {
   const now = new Date(when || Date.now()), minute = now.getUTCMinutes(), pull = minute % 10 === 0 || VARS.CAL_EVERY_RUN === '1', mail = minute % 5 === 0 || VARS.MAIL_EVERY_RUN === '1';
   await nudgeCarts().catch(e => console.error('cart reminders failed', e.message));
   await formFilesSweep().catch(e => console.error('form files', e.message));
+  await bizGone().catch(e => console.error('deleted businesses', e.message));
   await GALS.social.tick().catch(e => console.error('social calendar', e.message));
   for (const s of await q('select id from studios')) {
     await nightlyBackup(s.id).catch(e => console.error('backup failed for', s.id, e.message));   // before anything changes today
-    let ig = false; const ran = await withStudio(s.id, null, async api => { api.call('(ensureTokens(mkToken), tick(), true)'); api.call('teamTick(a)', s.id); await deliverCampaigns(api); await mailWatch(api, pull); ig = api.call('igAiCfg().on && igAiCfg().bg && !autoPaused()'); return api.call('replyAsks(2)'); }, null, { autopay: true }).catch(e => { console.error('scheduled run failed for', s.id, e.message); return probErr('job', 'workflows, reminders and emails', e).then(() => null); }); if (ran && ran.out && ran.out.length) await aiReplies(s.id, ran.out).catch(e => console.error('first replies', e.message));
+    let ig = false, mlo = []; const ran = await withStudio(s.id, null, async api => { api.call('(ensureTokens(mkToken), tick(), true)'); api.call('teamTick(a)', s.id); await deliverCampaigns(api); await mailWatch(api, pull); ig = api.call('igAiCfg().on && igAiCfg().bg && !autoPaused()'); mlo = api.call('mlOff()'); return api.call('replyAsks(2)'); }, null, { autopay: true }).catch(e => { console.error('scheduled run failed for', s.id, e.message); return probErr('job', 'workflows, reminders and emails', e).then(() => null); }); if (ran && ran.out && ran.out.length) await aiReplies(s.id, ran.out).catch(e => console.error('first replies', e.message));
     if ((pull || VARS.DM_EVERY_RUN) && ig) await dmWatch(s.id, minute).catch(e => console.error('instagram check', e.message));
+    if (minute % 2 === 0 || VARS.ML_EVERY_RUN) await mlWatch(s.id, minute, mlo).catch(e => console.error('meta lead forms', e.message));
     if (pull) await pullCalendar(s.id).catch(() => { });
     if (pull) await TEAMF.sweep(s.id).catch(e => console.error('team files', e.message));
     if (mail) await pullMail(s.id).catch(() => { });
   }
+  if (!referDone) referDone = (await REFER.tick().catch(e => console.error('referral', e.message))) || false;   // once it has checked in, this asks nothing more
   if (Date.now() - cronNoted > 4 * 6e4) { cronNoted = Date.now(); await setMeta('cron_at', new Date().toISOString()); }   // shown on the Status page
   await q('delete from sessions where expires_at < now()'); await q("delete from pending_pay where created_at < now() - interval '14 days'");
   // Once a day: look for a newer version and clear out old sign-in records.

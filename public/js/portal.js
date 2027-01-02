@@ -53,7 +53,7 @@ function portalRows() {
   const all = S.projects.filter(p => p.status === 'active').map(x => ({ x, todo: clientTodos(x).length, name: coupleName(contactOf(x)) })).filter(r => !f || (r.x.name + ' ' + r.name).toLowerCase().includes(f))
     .sort((a, b) => (b.todo ? 1 : 0) - (a.todo ? 1 : 0) || (b.x.bookedAt ? 1 : 0) - (a.x.bookedAt ? 1 : 0) || (a.x.eventDate || '9').localeCompare(b.x.eventDate || '9') || a.name.localeCompare(b.name));
   const CAP = 40, rows = f || V.f.portalAll ? all.slice(0, 400) : all.slice(0, CAP);
-  return rows.length ? `<div class="list">${rows.map(({ x, todo, name }) => `<div class="item"><div class="grow"><b>${esc(name)}</b><div class="small muted">${x.eventDate ? esc(fmtD(x.eventDate)) + ' · ' : coach ? '' : 'No date yet · '}${todo ? todo + (todo === 1 ? ' thing' : ' things') + ' waiting on them' : 'Nothing waiting on them'}</div></div><button class="btn sm" data-act="portal.open" data-id="${x.id}">Open portal</button>${link(x) ? `<button class="btn sm" data-act="portal.copy" data-id="${x.id}">Copy link</button><button class="btn sm" data-act="portal.share" data-id="${x.id}">${x.portalPw ? 'Send, password on' : 'Send'}</button>` : ''}<button class="btn sm ghost" data-act="go" data-to="project-${x.id}">${coach ? 'Open' : 'Project'}</button></div>`).join('')}</div>${rows.length < all.length ? `<button class="btn ghost block" style="margin-top:10px" data-act="portal.all" id="portal-all-btn">${f ? 'Showing the first 400. Type more of the name to narrow it down.' : 'Show all ' + all.length}</button>` : ''}` : empty('No client found', 'Try another name.');
+  return rows.length ? `<div class="list">${rows.map(({ x, todo, name }) => `<div class="item"><div class="grow"><b>${esc(name)}</b><div class="small muted">${x.eventDate ? esc(evShort(x)) + ' · ' : coach ? '' : 'No date yet · '}${todo ? todo + (todo === 1 ? ' thing' : ' things') + ' waiting on them' : 'Nothing waiting on them'}</div></div><button class="btn sm" data-act="portal.open" data-id="${x.id}">Open portal</button>${link(x) ? `<button class="btn sm" data-act="portal.copy" data-id="${x.id}">Copy link</button><button class="btn sm" data-act="portal.share" data-id="${x.id}">${x.portalPw ? 'Send, password on' : 'Send'}</button>` : ''}<button class="btn sm ghost" data-act="go" data-to="project-${x.id}">${coach ? 'Open' : 'Project'}</button></div>`).join('')}</div>${rows.length < all.length ? `<button class="btn ghost block" style="margin-top:10px" data-act="portal.all" id="portal-all-btn">${f ? 'Showing the first 400. Type more of the name to narrow it down.' : 'Show all ' + all.length}</button>` : ''}` : empty('No client found', 'Try another name.');
 }
 ACT['portal.all'] = () => { V.f.portalAll = true; render(); };
 // Typing in the box redraws only the list, so the box keeps its focus.
@@ -186,10 +186,10 @@ function coverRead(img) {
 }
 if (typeof document !== 'undefined') { document.addEventListener('load', e => { const i = e.target; if (i && i.matches && i.matches('img.ph-img[data-cover]')) coverRead(i); }, true); let ct = null; window.addEventListener('resize', () => { clearTimeout(ct); ct = setTimeout(() => document.querySelectorAll('img.ph-img[data-cover]').forEach(coverRead), 150); }); }
 function portalCover(p, c, pv) {
-  const st = S.settings.studio, ct = contactOf(p), td = today(), days = p.eventDate ? dayDiff(p.eventDate, td) : null, f = v => esc(fill(v, p)).replace(/\n/g, '<br>');
+  const st = S.settings.studio, ct = contactOf(p), td = today(), days = p.eventDate ? (evOn(p, td) ? 0 : dayDiff(p.eventDate, td)) : null, f = v => esc(fill(v, p)).replace(/\n/g, '<br>');
   const kind = ['photo', 'split', 'plain'].includes(c.cover) ? c.cover : 'band', img = kind === 'photo' || kind === 'split' ? portalPhoto(c.src) : '';
   const tone = img && kind === 'photo' ? coverTone(img, c) : null;
-  return `<div class="portal-hero ph-${kind}${img ? ' has-img' : ''}${tone ? ' cov-' + tone.k : ''}"${tone ? ` style="${tone.css}"` : ''}>${img ? `<img class="ph-img"${kind === 'photo' ? ` data-cover='${esc(JSON.stringify(coverInks(c)))}'` : ''} src="${esc(img)}" alt="">` : ''}<div class="ph-in"><div class="small ph-kick">${c.kicker ? f(c.kicker) : esc(st.name)}</div><h1>${pv ? esc(p.name) : c.title ? f(c.title) : esc(coupleName(ct))}</h1><p>${S.settings.viewer ? 'For ' + esc(S.settings.viewer.name) + (p.eventDate || p.venue ? ' · ' : '') : ''}${pv ? (S.invoices.length && !S.settings.guest ? 'Payments from ' : 'For ') + esc(pv) + ' · ' : ''}${p.eventDate ? esc(fmtLong(p.eventDate)) : ''}${p.venue ? (p.eventDate ? ' · ' : '') + esc(p.venue) : ''}${days != null ? ` · ${days > 0 ? days + ' days to go' : days === 0 ? 'Today!' : 'Married ' + (-days) + ' days'}` : ''}</p>${c.note && !pv ? `<p class="ph-note">${f(c.note)}</p>` : ''}</div></div>`;
+  return `<div class="portal-hero ph-${kind}${img ? ' has-img' : ''}${tone ? ' cov-' + tone.k : ''}"${tone ? ` style="${tone.css}"` : ''}>${img ? `<img class="ph-img"${kind === 'photo' ? ` data-cover='${esc(JSON.stringify(coverInks(c)))}'` : ''} src="${esc(img)}" alt="">` : ''}<div class="ph-in"><div class="small ph-kick">${c.kicker ? f(c.kicker) : esc(st.name)}</div><h1>${pv ? esc(p.name) : c.title ? f(c.title) : esc(coupleName(ct))}</h1><p>${S.settings.viewer ? 'For ' + esc(S.settings.viewer.name) + (p.eventDate || p.venue ? ' · ' : '') : ''}${pv ? (S.invoices.length && !S.settings.guest ? 'Payments from ' : 'For ') + esc(pv) + ' · ' : ''}${p.eventDate ? esc(evLong(p)) : ''}${p.venue ? (p.eventDate ? ' · ' : '') + esc(p.venue) : ''}${days != null ? ` · ${days > 0 ? days + ' days to go' : days === 0 ? 'Today!' : 'Married ' + (-days) + ' days'}` : ''}</p>${c.note && !pv ? `<p class="ph-note">${f(c.note)}</p>` : ''}</div></div>`;
 }
 // Every section of a client's page, each drawn on its own. The simple page puts them in cards; a design puts them where the studio placed them.
 function portalSecs(p) {
@@ -345,7 +345,7 @@ function proposalSteps(pr, p) {
     const free = c && c.status === 'sent' && !(signersOf(c) || []).some(s => s.sig) && !c.clientSig && !(inv && inv.schedule.some(x => x.paidAt)), k = pkg(PD.pk);
     body = (free && k ? `<p class="small pp-back">You chose <b>${esc(k.name)}</b>. <button type="button" class="linkbtn" data-act="pp.step" data-s="0" id="pp-change">${other ? 'Change your option' : `Change ${czWord('package')}`}</button></p>` : '') + (c ? (bundleList(c).length > 1 ? bundleView(c, p, true) : signBlock(c, p, true)) : empty('Agreement missing', ''));
   } else {
-    body = inv ? payBlock(inv, p, true) + (paid ? `<div class="note" style="margin-top:14px;border-color:var(--good);color:var(--good)">${p.eventDate && !other ? `<b>You are booked!</b> ${esc(fmtLong(p.eventDate))} is officially yours.` : '<b>You are in.</b> Thank you. Your payment is recorded.'}</div>` : '') : empty('Invoice missing', '');
+    body = inv ? payBlock(inv, p, true) + (paid ? `<div class="note" style="margin-top:14px;border-color:var(--good);color:var(--good)">${p.eventDate && !other ? `<b>You are booked!</b> ${esc(evLong(p))} ${lastDay(p) > p.eventDate ? 'are' : 'is'} officially yours.` : '<b>You are in.</b> Thank you. Your payment is recorded.'}</div>` : '') : empty('Invoice missing', '');
   }
   // A designed proposal brings its own background, colors, fonts and width; the later steps (extras, agreement, payment) sit on a card in the same design.
   const look = ddHas(pr) ? ddStyleOf(pr) : pr.page && pr.page.style; if (look && ddHas(pr)) ppFonts(look);
@@ -432,7 +432,7 @@ function tipAdd(p, inv, part) {
   return `<div class="tip tip-add"><div class="tip-head"><b>${esc(c.title || 'Add a tip')}</b><span class="small muted">Optional, and only for this payment.</span></div><div class="tip-row">${b(0, 'No tip')}${c.picks.map(n => b(n, money(n))).join('')}<button type="button" class="btn sm${own ? ' primary' : ''}" data-act="portal.tipAdd" data-part="${part.id}" data-amt="own" aria-pressed="${own}">Other</button>${own ? `<input class="inp" id="tip-own" inputmode="decimal" autocomplete="off" value="${amt || ''}" placeholder="Amount" aria-label="Tip amount" data-chg="portal.tipOwnAdd" data-part="${part.id}" style="width:110px">` : ''}</div></div>`;
 }
 ACT['portal.tipAdd'] = d => { TIPADD.own = d.amt === 'own'; TIPADD.part = d.part; TIPADD.amt = TIPADD.own ? 0 : Number(d.amt) || 0; render(); if (TIPADD.own) { const i = document.getElementById('tip-own'); if (i) i.focus(); } };
-CHG['portal.tipOwnAdd'] = (v, d) => { const n = Math.round(Number(String(v).replace(/[^0-9.]/g, '')) * 100) / 100; TIPADD.part = d.part; TIPADD.own = true; if (v && !(n >= 1 && n <= 5000)) { TIPADD.amt = 0; toast('Enter a tip between ' + money(1) + ' and ' + money(5000) + '.', 'bad'); } else TIPADD.amt = n || 0; render(); };
+CHG['portal.tipOwnAdd'] = (v, d) => { const n = r2(String(v).replace(/[^0-9.]/g, '')); TIPADD.part = d.part; TIPADD.own = true; if (v && !tipFits(n)) { TIPADD.amt = 0; toast(tipSay(), 'bad'); } else TIPADD.amt = n || 0; render(); };
 ACT['portal.tip'] = () => toast('Tips open for the client from their own portal link.');
 FORM['portal.tipOwn'] = () => toast('Tips open for the client from their own portal link.');
 // The studio's own words on how to pay without a card can be about Zelle, Venmo or a check, so the line over them says which.
@@ -448,7 +448,7 @@ function cardBox(p) {
 ACT['portal.card'] = () => toast('This opens for the client from their own portal link.');
 ACT['portal.cardNew'] = () => { PD.card = true; render(); }; ACT['portal.cardNo'] = () => { PD.card = false; render(); };
 function payBlock(inv, p, inFlow) {
-  const t = invTotals(inv), next = inv.schedule.find(x => !x.paidAt), link = inv.payLink || S.settings.payments.link, noCard = invNoCard(inv), pm = Object.assign({}, S.settings.payments, typeof ME === 'object' && ME && ME.config ? ME.config : {}, noCard ? { stripe: false, paypal: false, square: false, test: false } : {}), stripe = !!pm.stripe, online = (pm.stripe ? 1 : 0) + (pm.paypal ? 1 : 0) + (pm.square ? 1 : 0), test = !online && pm.test !== false, ap = p.autopay || {}, left = inv.schedule.filter(x => !x.paidAt).length, wise = next && !(stripe && inv.autopayMust && !ap.on && inv.schedule.filter(x => !x.paidAt).length > 1) ? wiseUrl(S.settings.payments.wise, next.amount, S.settings.currency, inv.number) : '', bank = String(S.settings.payments.bank || '').trim(), must = stripe && inv.autopayMust && left > 1 && !ap.on && !S.settings.payerView;
+  const t = invTotals(inv), next = inv.schedule.find(x => !x.paidAt), link = inv.payLink || S.settings.payments.link, noCard = invNoCard(inv), pm = Object.assign({}, S.settings.payments, typeof ME === 'object' && ME && ME.config ? ME.config : {}, noCard ? { stripe: false, paypal: false, square: false, test: false } : {}), had = !!(pm.stripe || pm.paypal || pm.square), no = ['paypal', 'square'].filter(k => pm[k] && !payTakes(k)).forEach(k => { pm[k] = false; }), stripe = !!pm.stripe, online = (pm.stripe ? 1 : 0) + (pm.paypal ? 1 : 0) + (pm.square ? 1 : 0), test = !online && !had && pm.test !== false, ap = p.autopay || {}, left = inv.schedule.filter(x => !x.paidAt).length, wise = next && !(stripe && inv.autopayMust && !ap.on && inv.schedule.filter(x => !x.paidAt).length > 1) ? wiseUrl(S.settings.payments.wise, next.amount, S.settings.currency, inv.number) : '', bank = String(S.settings.payments.bank || '').trim(), must = stripe && inv.autopayMust && left > 1 && !ap.on && !S.settings.payerView;
   const cardUp = cardBox(p), over = !!next && invShut(inv), fd = next ? lateFeeDay(inv, next) : ''; if (over && !S.settings.payerView && docProp('invoice', inv.id)) return endedCard(docProp('invoice', inv.id));
   return `<div class="${inFlow ? '' : 'doc'}">${inFlow ? '' : `<div class="row between top"><div><h1>Invoice ${esc(inv.number)}</h1><p class="muted">${esc(S.settings.studio.name)} · ${esc(inv.title)}</p></div>${statusPill(invStatus(inv))}</div>`}
 ${over || inFlow || noCard || awayInv(p, inv) ? '' : cardUp}${over ? '<div class="note" style="margin-top:14px" id="inv-shut"><b>This invoice cannot be paid right now.</b> The booking it belongs to has expired. Contact the studio to open it again.</div>' : next && awayInv(p, inv) ? `<div class="note" style="margin-top:14px" id="inv-away"><span>Your payments are not made on this page. Keep paying the way you do now.</span></div>` : next ? `<div class="card" style="margin-top:14px;background:var(--surface-2)"><div class="row between"><div><b>${esc(partName(next))}</b><div class="small muted">Due ${esc(fmtD(next.due))}</div>${next.lateFee ? `<div class="small" id="fee-in">Includes a ${money(next.lateFee.amount)} late fee</div>` : fd ? `<div class="small muted" id="fee-ahead">A ${money(lateFeeFor(next))} late fee is added on ${esc(fmtD(fd))} if this is not paid.</div>` : ''}</div><b class="num" style="font-size:20px">${money(next.amount)}</b></div>
@@ -486,8 +486,14 @@ function maybeWelcome(force) {
   }
   if (!m.setup) return welcomeStudio();
   if (WL_AUTO && !force) return;   // automated tests open the later screens themselves
-  welcomeKind();
+  welcomeBeta();
 }
+// The very first screen of a new copy. One press and it never comes back. Skipped where the owner has read it already.
+function welcomeBeta() {
+  if (!HOSTED || S.settings.meta.betaOk) return welcomeKind();
+  openModal('Welcome to Elevate', `<div class="wl-beta" data-nowords><p class="wl-club-lead">Before you start: <b>Elevate is in beta.</b></p><p>Every feature works and has been tested, but you may find a bug now and then.</p><p>When you do, please tell us. It takes a few seconds, and it is how Elevate gets better.</p><div class="beta-how">${BUG_ICON}<span><b>Report a problem</b> is in the menu, and under <b>Help</b> at the top of every page.</span></div></div>${welcomeFoot(false, '<button type="button" class="btn primary" data-act="welcome.beta">Got it, set me up</button>')}`, { noFocus: true });
+}
+ACT['welcome.beta'] = () => { S.settings.meta.betaOk = new Date().toISOString().slice(0, 10); save(); welcomeKind(); };
 function welcomeStudio() { const st = S.settings.studio;
   openModal('Set up your studio', `<form data-form="welcome"><p class="small muted" style="margin-bottom:12px">These appear on your proposals, contracts, invoices and emails. You can change them any time in Settings.</p><div class="fgrid">${fld('Studio name', 'name', '', { req: 1, attrs: 'placeholder="' + esc(st.name) + '"' })}${fld('Your name', 'owner', '', { req: 1 })}${fld('Studio email', 'email', '', { type: 'email' })}${fld('Phone', 'phone', '')}</div>${welcomeFoot(true, '<button class="btn primary">Continue</button>')}</form>`);
 }
@@ -618,12 +624,12 @@ function tutorialHTML(id, part) {
     <div class="tut-main"><h3 id="tut-title">${esc(t[1])}</h3><video class="wl-video" id="wl-video" controls playsinline preload="metadata" src="/help-video/${t[0]}.mp4"${HOSTED ? '' : ' hidden'}></video>${t[0] === 'domain' ? `<div id="tut-more">${domGuideHTML(part)}</div>` : `<ol class="howto tut-steps" id="tut-steps">${t[2].map(s => `<li>${esc(s)}</li>`).join('')}</ol>`}</div></div>`;
 }
 function welcomeTour(first, id, part) {
-  openModal(first ? 'How to use Elevate' : 'Tutorials', `${tutorialHTML(id || 'tour', part)}${first ? '<p class="small muted" style="margin-top:10px">Elevate is in beta. Stuck, or something looks wrong? Press Help at the top of any page.</p>' : ''}${welcomeFoot(false, `<button type="button" class="btn primary" data-act="welcome.done">${first ? 'Start using Elevate' : 'Close'}</button>`)}`, { wide: true, noFocus: true });
+  openModal(first ? 'How to use Elevate' : 'Tutorials', `${tutorialHTML(id || 'tour', part)}${first ? '<p class="small muted" style="margin-top:10px">Stuck, or something looks wrong? Press Help at the top of any page.</p>' : ''}${welcomeFoot(false, `<button type="button" class="btn primary" data-act="welcome.done">${first ? 'Start using Elevate' : 'Close'}</button>`)}`, { wide: true, noFocus: true });
   const v = document.getElementById('wl-video'); if (v) v.addEventListener('error', () => { v.hidden = true; });
   V.tutFirst = !!first; const on = document.querySelector('.tut-item.on'), li = on && on.parentElement; if (li) { li.scrollTop = Math.max(0, on.offsetTop - li.offsetTop - 60); li.scrollLeft = Math.max(0, on.offsetLeft - li.offsetLeft - 20); } const dt = document.querySelector('.dom-tabs .on'); if (dt) dt.parentElement.scrollLeft = Math.max(0, dt.offsetLeft - dt.parentElement.offsetLeft - 40);
 }
 ACT['help.open'] = d => welcomeTour(V.tutFirst, d.id, d.part);
-FORM.welcome = v => { Object.assign(S.settings.studio, { name: v.name, owner: v.owner, email: v.email || S.settings.studio.email, phone: v.phone }); S.settings.meta.setup = true; commit(); if (WL_AUTO) { S.settings.meta.welcomed = true; closeModal(); toast('Welcome, ' + first(v.owner)); save(); return; } welcomeKind(); };
+FORM.welcome = v => { Object.assign(S.settings.studio, { name: v.name, owner: v.owner, email: v.email || S.settings.studio.email, phone: v.phone }); S.settings.meta.setup = true; commit(); if (WL_AUTO) { S.settings.meta.welcomed = true; closeModal(); toast('Welcome, ' + first(v.owner)); save(); return; } welcomeBeta(); };
 ACT['welcome.skip'] = () => { S.settings.meta.setup = true; S.settings.meta.welcomed = true; closeModal(); save(); };
 ACT['welcome.kind'] = d => { applyKind(d.k); S.settings.meta.welcomed = true; if (!S.settings.meta.hints) S.settings.meta.hints = {}; commit(); welcomePick(); };
 // Second screen of the first run: the free group. One press joins (in a new tab), the other carries on. Either way the tour is next.
@@ -638,6 +644,82 @@ ACT['help.tour'] = () => { V.tutQ = ''; V.tutG = ''; welcomeTour(false); };
 ACT['help.find'] = d => { $('#search-pop')?.classList.add('hide'); V.tutQ = ''; V.tutG = ''; welcomeTour(false, d.id, d.part); };
 /* What changed: after an update, one small note with a button. Newest first; a few plain lines each. */
 const WHATS_NEW = [
+  ['3.55.0', [
+    ['See who opens and clicks', 'Every campaign and sequence now shows how many people opened it, clicked, unsubscribed, or never got it. Open Messages, Email list, Reports. Press a number to see who, then email or tag them. Counting starts with the emails you send from today.'],
+    ['Test two subject lines', 'Write two, and part of your list gets each one. Everyone else gets the one that does better.'],
+    ['Segments', 'Group people by what they do, like opened in the last 90 days but not a client yet. A segment keeps itself up to date, and you can email it.'],
+    ['Send again to people who did not open', 'One button in a campaign report. Change the subject and try again.'],
+    ['Better emails, faster', 'Start from a ready-made email or a past one, save your own templates, set the grey preview line, and see it on a computer and a phone before you send.'],
+    ['Tag people who click', 'A click can add a tag, and a tag can start a sequence.'],
+    ['Let people choose', 'People can leave one topic and stay on your list, and tell you why when they go. You can also ask new sign-ups to confirm by email.']
+  ]],
+  ['3.54.0', [
+    ['Your email list, in numbers', 'See your subscribers, how many are new, who unsubscribed, and how many people have each tag. Press a number or a tag to see who. Open Messages, Email list, People.'],
+    ['Sort, filter and pick many people', 'Sort by name, date or last emailed, and filter by tag, source or when they joined. Then email, tag, unsubscribe or download everyone you picked, with Undo.'],
+    ['Press a person to see everything', 'Their details and tags, every email from your list they were sent, and where they are in a sequence.'],
+    ['Manage your tags', 'Rename, join or delete tags in one place. Your forms, sequences and workflows follow along.'],
+    ['Bring in a list, leave a tag out', 'Add people from a Mailchimp or Flodesk file. A campaign can also leave out everyone with a tag.']
+  ]],
+  ['3.53.0', [
+    ['Events that run over several days', 'A rehearsal dinner and a wedding, or a whole weekend. Add a last day beside the event date, and every day in between counts as taken on your calendar, your booking page and in date warnings.'],
+    ['How long from call to booking', 'Reports shows the days between the call and the signed contract. Type the day under Call taken on, on any lead, or let your calls fill it in.'],
+    ['Sell a locked film on your own link', 'In a gallery, choose Locked, paid on my own link, and paste your payment link. Once they have paid, unlock the film with one press.'],
+    ['Money in shows which year', 'The choices say the year now, like Next year (2028), and a year you picked stays put after New Year\'s.']
+  ]],
+  ['3.52.0', [
+    ['Charge for shipping', 'Set one price for your own country and one for everywhere else, under Store, Shipping. Clients see it in their cart before they pay.'],
+    ['Free print orders ask for an address', 'When a coupon or gift card covers the whole order, the client now types where to send it.']
+  ]],
+  ['3.51.0', [
+    ['Ship prints to any country', 'Choose where you ship under Store, Shipping. Clients see it in their cart and can only enter an address there.']
+  ]],
+  ['3.50.0', [
+    ['Work in your own currency', 'Elevate now has more than 130 currencies, including ones with no cents, such as the yen. Choose yours under Settings, Business.'],
+    ['Nothing is converted behind your back', 'If invoices are still open when you change currency, Elevate asks you first.']
+  ]],
+  ['3.49.0', [
+    ['Delete a business', 'Press the business name under the logo, then Delete. You type its name to confirm, and you can download a copy first.'],
+    ['Your referral link is easy to find', 'Press Refer friends at the top of any page.'],
+    ['Old clients no longer look like they owe you', 'People your old CRM had archived stay out of Finish your switch. Already imported them? Import that archived file once more and they leave the list.']
+  ]],
+  ['3.48.0', [
+    ['A new look for moving in', 'Move to Elevate fills the screen now. Each file has its own card, with the steps to find it and a place to drop it. Your files stay there if you go back to change something.'],
+    ['Choose what you use', 'The screen where you pick what goes in your menu has a new look too. So does Finish your switch.']
+  ]],
+  ['3.47.0', [
+    ['Choose the name your emails come from', 'Use your own name instead of your business name in people\'s inboxes. Setup, Settings, Email, then Who your emails come from.']
+  ]],
+  ['3.46.0', [
+    ['Your signature on email list emails', 'Campaigns and sequences can end with your signature, photo and links included. New ones do by themselves. For a sequence you already have, open it and tick End each email with my signature.']
+  ]],
+  ['3.45.0', [
+    ['See their answers in the email', 'When someone sends a form, the email you get shows everything they answered. If they started a form and finish it later, you get a second email with the rest.'],
+    ['Quiet forms', 'Choose which forms tell you about a new person. Open a form, then Where the leads go, and untick Tell me when someone sends this form.'],
+    ['Forms for your email list', 'A form can add people to your email list only, with no lead in your pipeline. Good for newsletters, guides and freebies.']
+  ]],
+  ['3.44.0', [
+    ['Paste and keep the formatting', 'Copy a contract or an email from HoneyBook, Word, Google Docs or anywhere else and paste it. Headings, bold, lists, links and colors come along. To paste plain words instead, press Ctrl+Shift+V, or Cmd+Shift+V on a Mac.']
+  ]],
+  ['3.43.1', [
+    ['Cleaner buttons on a phone', 'Pop-ups are one solid sheet with the main button easy to reach, small buttons are easier to press, and rows of buttons line up.']
+  ]],
+  ['3.43.0', [
+    ['Report a problem without leaving Elevate', 'Elevate is in beta, so you may find a bug now and then. Press Report a problem in the menu, or under Help, and tell us what happened.'],
+    ['Terms and privacy', 'Both pages are updated and easy to find, under Help and on the login page. They say what Elevate sends us, and what it never does.']
+  ]],
+  ['3.42.1', [
+    ['Refer friends, unlock the monthly workshops', 'Share your own link. When 3 wedding photographers or filmmakers install Elevate through it, you get into the monthly workshops in Wedding Pro Collective. Open Setup, then Refer friends.'],
+    ['What this sends', 'To count installs, Elevate tells elevatecrm.co a random ID, this address, your version and a referral code. Your leads, clients, messages, payments and galleries are never sent.']
+  ]],
+  ['3.41.0', [
+    ['Forms that talk back', 'Use an answer in a later question, like "Hey Sam, what is your email?" Open a conversational form, click a question and press Insert an answer.'],
+    ['Math in your forms', 'Give each choice a number people never see, then add, subtract, multiply or divide them. Show the result in a question, such as the gap between what someone makes now and their goal.'],
+    ['Logic and endings', 'Show, skip or jump to a question based on answers, and send people to different endings: a message, a web page or your calendar. Press Preview to walk each path. Forms you already have stay the same.']
+  ]],
+  ['3.40.0', [
+    ['Leads from Meta instant forms', 'Someone fills in the form on your Facebook or Instagram ad and becomes a lead here within about two minutes, with their answers and the ad they came from. Open Forms, then Meta lead forms.'],
+    ['Same date, two leads', 'When two leads want the same day, both cards say "Clashes with" and the other person\'s name. A day you have booked now says who has it. Settings has an off switch, and how many events you can do in a day.']
+  ]],
   ['3.39.0', [
     ['Steadier updates', 'A new version now goes to a test group first and reaches everyone else about 3 days later. Want new features first? Join the test group under Setup, Status.'],
     ['Go back a version', 'If an update ever breaks something, Setup, Status takes you back to the version you had before. Your data stays as it is.'],
@@ -1066,7 +1148,18 @@ function whatsNew() { if (typeof ME === 'undefined' || !ME || !ME.version || typ
   if (!seen || verNum(seen) >= verNum(ME.version) || !WHATS_NEW.some(x => verNum(x[0]) > verNum(seen)) || !S.settings.meta.welcomed) return;
   const t = document.createElement('div'); t.className = 'toast undo'; t.id = 'news-toast'; t.setAttribute('role', 'status'); const s = document.createElement('span'); s.textContent = 'Elevate was updated.'; const b = document.createElement('button'); b.type = 'button'; b.className = 'toast-undo'; b.textContent = 'See what changed'; b.addEventListener('click', () => { t.remove(); ACT['help.news']({ since: seen }); }); t.append(s, b); const host = document.getElementById('toasts'); if (host) { host.appendChild(t); setTimeout(() => t.remove(), 20000); } }
 ACT['help.news'] = d => { const since = d && d.since ? verNum(d.since) : 0, list = WHATS_NEW.filter(x => verNum(x[0]) > since).slice(0, 4); openModal('What changed', `<div class="stack" id="news">${(list.length ? list : WHATS_NEW.slice(0, 2)).map(x => `<div><h4 style="margin-bottom:6px">Version ${x[0]}</h4><ul class="news-list">${x[1].map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>`).join('')}</div><div class="modal-foot"><button type="button" class="btn primary" data-act="modal.close">Done</button></div>`); };
-ACT['help.report'] = () => { const v = typeof ME !== 'undefined' && ME && ME.version ? ME.version : ''; window.open(REPORT_URL + (v ? '?v=' + encodeURIComponent(v) : ''), '_blank', 'noopener'); };
+/* Report a problem, without leaving Elevate. It sends what was typed, the name of the screen (never a client's page address), the kind of
+   browser and the version, and the person's email only when the box is ticked. The report page on the web stays as the way round if this fails. */
+const reportOut = () => REPORT_URL + (typeof ME !== 'undefined' && ME && ME.version ? '?v=' + encodeURIComponent(ME.version) : '');
+const reportWhere = () => { const r = String(V.route || ''), all = navNow().flatMap(g => g[2]), hit = all.find(x => x[0] === r); return hit ? hit[1] : /^project-/.test(r) ? "A client's page" : r.replace(/-.*$/, '').replace(/[^a-z]/gi, '') || 'Home'; };
+const reportWith = () => { const u = navigator.userAgent, b = /Edg\//.test(u) ? 'Edge' : /Firefox\//.test(u) ? 'Firefox' : /Chrome\/|CriOS/.test(u) ? 'Chrome' : /Safari\//.test(u) ? 'Safari' : 'another browser', o = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Mac/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : 'another system'; return b + ' on ' + o; };
+ACT['help.report'] = () => { const mail = (typeof ME !== 'undefined' && ME && ME.user && ME.user.email) || '', where = reportWhere();
+  openModal('Report a problem', `<form data-form="help.report" data-nowords><label class="field"><span>What went wrong?</span><textarea class="inp" id="rp-what" name="what" rows="5" maxlength="2500" required placeholder="What you pressed, and what you saw"></textarea></label><label class="field" style="margin-top:12px"><span>Where were you?</span><input class="inp" id="rp-where" name="where" maxlength="90" value="${esc(where)}"></label>${mail ? `<label class="check" style="margin-top:14px"><input type="checkbox" name="mail" checked> <span>You can write to me about it at ${esc(mail)}</span></label>` : ''}<p class="small muted" style="margin:12px 0 0">Goes to the Elevate team with your version and browser. Please leave out your clients' names and details.</p><p class="small" id="rp-err" role="alert" style="color:var(--bad);margin:8px 0 0"></p><div class="modal-foot">${outTo(HELP_URL, 'btn ghost', 'Ask the support chat instead')}<button class="btn primary" id="rp-send">Send report</button></div></form>`);
+  setTimeout(() => { const t = document.getElementById('rp-what'); if (t) t.focus(); }, 60); };
+FORM['help.report'] = async v => { const b = document.getElementById('rp-send'), er = document.getElementById('rp-err'), what = String(v.what || '').trim(); if (what.length < 5) { er.textContent = 'Add a sentence about what went wrong.'; return; }
+  if (b.disabled) return; b.disabled = true; b.textContent = 'Sending'; er.textContent = '';
+  try { await api('POST', '/api/problem/tell', { what, where: String(v.where || '').trim(), using: reportWith(), mail: !!v.mail }); closeModal(); toast('Sent. Thank you for helping make Elevate better.'); }
+  catch (e) { b.disabled = false; b.textContent = 'Send report'; er.innerHTML = `${esc(e.message)} ${outTo(reportOut(), '', 'Use the report page')}`; } };
 
 /* ---------- start-up ---------- */
 async function boot() {

@@ -115,7 +115,8 @@ that way.
 | An event type's own booking rules (hours, notice, days ahead, most per day, free time before or after) and events that are not sales calls | `typeNotice`, `typeMaxDays`, `typeWins`, `salesAppt`, `slotsHost` and `bookAppt` in `public/js/engine.js`; the fields are in `etModal` and `etRead` in `public/js/scheduler.js` |
 | The website editor (sections, pieces placed by hand, layers, site design, header and footer, taking a ready-made section apart) | the screen is `public/js/canvas.js`; pages, templates, publishing and undo are the "website" part of `public/js/extra.js`; a canvas is drawn by `src/canvas.js` (every number clamped, every word escaped, colors and links checked) with the `.free`, `.fe` rules in `public/css/site.css`; motion on the live page is `public/js/site.js`. Pasted code is only ever served by `/s/<studio>/embed/<id>` in the locked box, never inside the CRM |
 | The email list: who joins, sequences, campaigns, big sends through Resend | `listJoin`, `seqStart`, `formToList` in `public/js/engine.js`; `campaignBatch`, `campaignAgain` in `src/ctx-extra.js`; `deliverCampaigns`, `resendBatch` in `src/worker.js`; the screens are in `public/js/extra.js` |
-| Forms list and the form builder | `public/js/formbuilder.js` |
+| Refer friends (the link, the count, the Skool unlock) | `src/refer.js`, `public/js/refer.js`; the counter itself is the separate project elevate-referrals |
+| Forms list and the form builder | `public/js/formbuilder.js`; answers in questions, math, logic and endings in `public/js/formtalk.js`, and their rules in the form-logic part of `public/js/forms.js` |
 | Sending people to different pages after a form, by their answers | `fbGoBody` in `public/js/formbuilder.js` (the screen), `formGoesTo` and `formGoesNote` in `src/ctx-extra.js` (the rule), `onDone` in `public/js/form-page.js` (the wait) |
 | Import from another CRM (spreadsheets and migration files) | `public/js/import.js` |
 | Dates typed in words, who referred a lead, payments by type and "Record a payment" | `public/js/smart.js` (`smartDue`, `refList`/`repRefs`, `payWays`/`recordPayment`) |
@@ -1570,6 +1571,154 @@ A client someone brings over must never get an email, a bill, a late fee, a char
 - **A document goes out with the link of whoever is in the To box** (`guestByMail`). `docWho` picks who it starts with; `p.docsTo` remembers the last choice. Such an email is marked `py`, so it never shows on the page.
 - They sign as `role: 'other'` with no `py`. `signWho` can be `g:<guest id>`.
 - Automatic emails (reminders, receipts) still go to the client only.
+
+## 3.55.0: what happens to an email to the list
+- `src/listmail.js` holds it all on the server: `mountResendIn` (before bodies are parsed, because the signature is over the raw body) and `mountListMail`. `scripts/build.mjs` now collects `api.call('...')` from it too. A new server module that uses `api.call` must be added there, or the call fails as an unknown operation.
+- Tables (migration 29): `list_mail` one row per email sent (`tr` says what was counted: 1 opens, 2 clicks), `list_links` the addresses in it, `list_clicks`. All kept in the member's own database. Nothing is sent to us or anyone else.
+- `ready()` writes the rows and makes the HTML: `/m/o/<code>.gif` counts an open, `/m/c/<code>/<link>` counts a click and sends the person on. The address only ever comes from `list_links`, so the link cannot be pointed anywhere else. Clicks in the first 8 seconds and from known scanners do not count. The plain text part keeps the real links.
+- Rates are worked out over emails where that thing was counted (`no`, `nc`), so switching tracking off shows a dash, never 0%.
+- Bounces need a webhook in the member's Resend account. It is made only when the owner presses Turn on, never by itself. A permanent bounce or a spam complaint sets the person to `off` with `offWhy`.
+- Segments: `segTester` in engine.js, used by the screen and the server. `eng` comes from `engage()`. A rule that needs it and does not have it matches nobody. `c.seg` is `all`, `tag:X`, `seg:<id>` or `pick`.
+- Two subject lines: `c.ab` {subject, pct, hours, by, n, until, win}. `campaignNeeds()` tells the server which ones are due for a winner.
+- A subscriber can be `on`, `off` or `wait` (asked to confirm). `s.no` lists topics they left: an import, a form or a workflow never puts those back.
+- Screens are in `public/js/listreports.js` (names start with `rp` and `sg`), loaded after extra.js.
+
+## 3.54.0: the email list
+
+- The People tab is `elTab()` in `extra.js`. One filter (`V.ls`), one `elRows()`: counts, the download and every bulk action go by it. Typing redraws only the rows (`elRedraw`), so the box keeps its cursor.
+- `segHit(c, s)` in `engine.js` is the one place that says who a campaign reaches (`seg` all, `tag:X` or `pick` with `c.pick`, less the tag in `c.not`). The screen and the server both use it.
+- Renaming a tag goes through `FORM['el.tagName']`: subscribers, `form.list.tag`, `trig`, unsent campaigns and the "list" step of workflows. Anything new that holds a list tag has to be added there and to `tagUses`.
+- A rename never starts a sequence; adding a tag does (`seqStart`). Someone who unsubscribed is never put back by an import or a bulk action, only one at a time, by hand, after a question.
+
+## 3.53.0: events of several days, call to booking, films sold elsewhere
+
+- `p.eventEnd` is the last day, set only for an event of more than one day. **Never compare `eventDate` to ask whether a day is taken**: use `evOn(p, day)`, `evMeet(a, b)`,
+  `lastDay(p)` and `evDays(p)` in `core.js`. Change dates through `setEvent(p, date, end)`. Anything counted before the event goes by the first day, anything after it by the last.
+  Write the date for people with `evShort` and `evLong`. Sunset and the forecast are for the first day. A slice for a client or the crew carries `...evEnd(p)`.
+- `p.callOn` is the day a sales call was taken, typed by the owner. `callTaken(p)` is the one place that answers it; `callToBook(yr)` is the report.
+- `gallery_items.buy`: the studio's own payment page for a locked film. `buyLink` lets only https through, on the way in and on the way out. Nothing tells us about a payment made there, so
+  the owner unlocks the film. `/film` never starts a checkout for such a film.
+- The Money in chart keeps the year that was picked (`meta.money.yr`), not "next year".
+
+## 3.52.0: shipping prices, and an address for free orders
+
+- `settings.store.post = { home, in, out }`, one price per order. `orderCreate` works it out (`postCfg`); the page only shows it. The client picks the country in the cart, and
+  Stripe's checkout is then limited to that one country, so nobody can pay the home price and type an address abroad. Stripe gets it as its own line, `Shipping`.
+- A coupon is for the products only. A gift card is money, so it pays for shipping too. `order.post` is the shipping in the total, in cents.
+- An order with something to send and nothing to pay: `orderCreate` answers `{ address: true }` and saves nothing until the page sends `addr` (`addrOf` checks it).
+
+## 3.51.0: where the store ships
+
+- `settings.store.ship`: a list of country codes, or `'all'`. Not chosen yet: the country of the currency (`landHome` in core.js), so it follows a change of currency.
+  `shipTo()` is the one place that answers it. `LANDS` leaves out what Stripe's checkout refuses; one refused code makes Stripe turn the whole checkout down.
+
+## 3.50.0: every currency
+
+- The list and the rules are in `core.js` (`CUR_ALL`, `CUR_WHOLE`, `CUR_SIZE`, `CUR_PAY`). `r2` rounds money the way the studio's currency allows (whole numbers for the yen);
+  `r2n` is the plain one, for numbers that are not the studio's money (storage cost, a percent).
+- Inside Elevate "cents" is always the number times 100. **Only `stripeOut`/`stripeIn` (and the PayPal and Square ones beside them in worker.js) know what a service wants.**
+  A new call that sends or reads an amount has to go through them, or a client in yen pays 100 times too much. Reading back uses the currency Stripe reports.
+- `curSize()` scales limits and suggestions (tips, late fees, the starter store). Never use it on a price.
+- PayPal and Square take fewer currencies (`payTakes`): their button is hidden and the server refuses. Changing currency converts nothing; with open payments the owner is asked (`curAsk`).
+
+## 3.49.0: deleting a business, and archived clients
+
+- `/api/brands/:id/delete`: owner only, name typed, never the only business they own. `bizWipe` is one batch over every table with a `studio_id` (`BIZ_TABLES`) and the
+  tables that hang off them. **A new table has to be added there.** `meta` gets `gone:<id>` and `bizSweep` (at once, then every minute for 15 minutes) clears the files,
+  which sit under `<studio id>/` and `team/<studio id>/` in the storage. Keep new files under one of those. No connected assistant can delete a business; keep it that way.
+- `p.arch` (the import's id): the old CRM had them archived. They stay out of Finish your switch and are never counted as still paying, but `p.away` stays, so nothing bills them.
+- Refer friends is in the top bar for the owner (`referOn`).
+
+## 3.48.0: screens that fill the window
+
+- `openModal(title, body, { full: true })` fills the screen: the switching screens, the check before an import, Finish your switch and "What else will you use?". Start the
+  body with `.fs-page`, put a `.fs-h` heading first and end with `.modal-foot`, which becomes the bar at the bottom. Colors, type and corners come from the look: never write a color in.
+- `SWF` in `switch.js` holds the chosen files until "Check and continue" (`slot` is one place per file the guide asks for, `more` the rest). `swAdd` puts them there, `sw.go` starts `impMany`.
+- A file in the Archived card is marked `swArch`, so its people come in as past work whatever the file is called. A file is never put in that card by itself unless its name says archived.
+
+## 3.47.0: the name emails come from
+
+- `settings.email.fromName` is the sender name on every email to clients, the email list and contractors, and on test emails. Empty means the business name. `mailFrom()` (engine.js) gives it to the server and `mailName` cleans it. Emails to the studio itself (alerts, sign-in, password) keep the business name.
+
+## 3.46.0: the signature on list emails
+
+- `campaigns[].sig` (a sequence or a campaign) adds the studio's signature to list emails; `step.noSig` leaves one email of a sequence out. Sequences from before 3.46.0 have no `sig` and go out as they always did. New ones start with it on.
+- `listSigned(body)` (engine.js, used by the server and by "Send me a test") adds it once. Lines at the very end that the signature already says (the name, the same link) make room for it. `sendEmail` is separate and unchanged. An email that ends in "Sent from my iPhone" gets none.
+- `{foot}` on a line of its own marks where the address and unsubscribe link start. `emailHtml` lays them out apart, otherwise a `{side}` or `{mid}` signature would swallow them.
+- A wait in a sequence can be part of a day (0.25 is six hours). The editor keeps it.
+
+## 3.45.0: answers in the emails, quiet forms, list-only forms, and who updates first
+
+- **Answers in the studio's email**: `ownerAlerts` finds the form by `data.fid` and adds `formAnswerRows`. That function takes brackets and stars out of what people typed, so an answer can never become a link. Keep it that way.
+- A form saved in two goes (`early`, or the calendar after page one) sends `form.finished` when the rest arrives, which is a second email with every answer.
+- **`form.alert === false`**: that form never tells the studio. Email, phone notification and the lead's owner alike.
+- **`form.only === 'list'`** (`formListOnly`, `listFormIn` in engine.js): on the email list and nothing else. No lead, contact, form send or workflow. `form.listN` counts them, `subscriber.said` keeps other answers. Its Meta events travel with `data.who` because there is no project (`enrich`), once per person.
+- **The beta group**: `apply-update.sh` writes `early-updates.txt` once into every copy older than 3.45.0. Those were all installed by members of the Slack beta channel. Copies installed from 3.45.0 on follow `steady`, about 3 days later.
+
+## 3.44.0: pasting keeps the formatting
+
+- `pasteLines` and `pasteHtml` in `ui.js` turn what was copied (HoneyBook, Word, Google Docs, Gmail, a web page) into HTML our editors can keep. Nothing of the other page's code goes in: words are escaped again, links are checked. Black, grey and the page's ordinary font and size are left out on purpose, so a paste looks like ours in every theme.
+- `how` is `doc` (contracts), `inc` (what is included) or `mail`. Numbered lists become typed numbers ("2. "), because a contract's numbering has to stay as it was.
+- **A box that takes contract or email wording is a `rich` box, never a plain `area`**: an `area` cannot hold what is pasted. After code changes its text, call `rtPull(id)`.
+- A line with "____" on it loses underline, color and size, so `contractBlanks` can still find the blank.
+- Texts, Instagram, forms and the website editor take plain words, because what they send or draw has no formatting of this kind.
+
+## 3.43.1: phone pop-ups and buttons
+
+- On a phone a pop-up is one solid sheet (`--sheet`). `.modal-head` and `.modal-foot` stick to the top and bottom, full width, in that same color. Never give the foot a color or margin of its own: it then shows as a box.
+- Put the main button **last** in `.modal-foot`. When there are two rows (`wrap-reverse`) it lands on top.
+- The phone rules are one block at the end of `app.css`. A row of three or four buttons gets a grid or `nowrap` there, so none is left alone on the next line.
+
+## 3.43.0: beta note, reporting, terms and privacy
+
+- **Terms and Privacy** live at elevatecrm.co/terms and /privacy, in the project `elevate-referrals` (`src/legal.js`). Anything new that leaves a copy for us has to be added to the privacy page in the same release.
+- They are linked from the login page, the sign-up form, the team invite page, Help, More (phone) and Setup, through `legalLinks`. Never on client pages.
+- **Beta**: `#auth-beta` on sign-up, then `welcomeBeta` as the first screen (once, `meta.betaOk`), then the "Beta, Report a problem" line under the menu (`betaFoot`). When beta ends, take out these three, the line on join.html and the beta part of the terms.
+- **Report a problem** is a form inside Elevate: `help.report` posts to `/api/problem/tell`, which goes to the same place as the web report page. It never adds a client's page address.
+
+## 3.42.0: refer friends
+
+The counting is a separate project (`elevate-referrals`, on elevatecrm.co/r/). This copy's side is `src/refer.js` and the screen is `public/js/refer.js`.
+
+- **What may be sent**: a random install ID, this copy's address (and its workers.dev name), the version, whether the install is new, a typed code, and the Skool email once the owner types it. Nothing else, ever. The sign-up page and elevatecrm.co/privacy say exactly this, so change them together.
+- **New means new**: `REFER.born` writes `kind: 'new'` at the first sign-up only. A copy that had an account before this version is `old`; it gets a link and never counts.
+- `/api/refer/proof` is how the counter checks an address. It answers a random word with a fingerprint and never shows the ID.
+- **Sign-up never waits on it**: `settle` in login.js gives it 4 seconds, and `REFER.tick` (every-minute job) tries again later. `REFER_URL` set to `off` switches it all off; the tests point it at a stand-in.
+- `/api/refer/owner` opens the counter's private page for the one copy whose address is `OWNER_ADDR` on the counter; every other copy gets 404 and never sees the button (`d.runs`).
+- The number and the words come from the counter (`words`). `RF_WORDS` is only what shows before it has answered.
+- `wdev` in `meta` is the workers.dev name, noted when the login page first opens there, because a custom domain hides it.
+- Only the owner of the first business in the copy sees it (`boss` on the server, `rfMine` on the screen).
+
+## 3.41.0: conversational forms
+
+`flow: 'steps'` is called Conversational on the screen. It always asked one question at a time; these are new, and a form without them walks exactly as before.
+
+- **One set of rules for the page and the server**: the part of `forms.js` between `form-logic:start` and `form-logic:end`. `scripts/build.mjs` copies it into the server.
+  Keep it free of the page (only `optPicks`). Never write a second copy of a rule in `ctx-extra.js` or `engine.js`.
+- `cfWalk(form, answers)` follows the answers from the top each time and returns the steps shown, the answers that count, the ending and the rules used. An answer on a path
+  somebody left is never used, sent or saved. The server walks again and works the math out again; it never takes a calculated number from the page.
+- **Data**: `fl.num` and `fl.vals` (a number behind each choice, in their order); fields of type `calc` (`calc.parts`, left to right; `fmt`), never asked, saved with the
+  answers as text such as `$800,000`; `form.branches` (show, skip, jump, end; `any` is OR); `form.ends` (`go`: msg, url, cal; `tag`). Codes in text: `{{question id:first|fallback}}`.
+  The builder shows a code as a chip (`ftHTML`, `ftRead`). Owners' screens use `cfSaid` for a question's words, never `fl.label` by itself.
+- A rule is decided at the last question it reads (`cfAfter`). "Is not" is false for a question that was never asked. A jump only goes forward.
+- An ending is a sent form: the lead is saved, `fs.end` and `fs.endName` are kept, the tag is added (`formEnded`). The older "end the form" rules still send nothing.
+- Each ending can have a calendar of its own (`formCalendar`; `form.cals` on the public page, `calFor` in embed.js).
+- Workflow test `said` takes `op` (not, has, filled, empty, gt, gte, lt, lte) and the question id `__end` for which ending.
+- The screens are in `public/js/formtalk.js`. `ftProblems` says what is wrong before a form is saved. `ftPath` is the panel beside Preview.
+
+## 3.40.0: Meta lead forms and date clashes
+
+**Meta lead forms.** `mlRun` in `src/worker.js` reads the studio's own instant forms every two minutes with its own system user token (`ml_token`), then `metaLeadsIn`
+(`src/ctx-extra.js`) makes the leads. The screen is `mlfDraw` in hosted.js; where each form's leads go is `settings.metaLeads` (`def`, and `forms[id]` over it).
+
+- It only reads. There is no webhook, so no app secret and no public address for Meta. Leads and forms need the page's own token, which `mlLook` gets from `me/accounts`.
+- `ml_seen` holds how far each form was read and the last 600 ids. It moves only after the leads are saved, so an outage or an expired token loses nobody. Connecting again keeps it.
+- A lead's message has `mid` = `meta:<id>`. Older leads (`/api/metaforms/past`) come in with `quiet`: no email, no workflow, `noAuto`.
+- A form that is off moves on without bringing anyone in, so switching it on again does not flood the pipeline.
+- Keys never go to the browser. `mlPub` is what it may see.
+
+**Date clashes.** `conflictsFor` is booked days only, and first replies and workflow tests go by it. `leadClash` is two open leads on one day and is only ever shown to
+the studio. Never use it in anything a client reads. `settings.clash.many` is how many events fit in a day, for both. `clashTag` makes the words on the card.
 
 ## 3.39.0: the test group, going back, and error notes
 

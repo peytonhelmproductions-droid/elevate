@@ -25,6 +25,8 @@ function emailInline(s) {   // s is already HTML-escaped
   return s;
 }
 function emailHtml(text) {
+  // What follows {foot} (the address and the unsubscribe link) is laid out on its own, so a centered or side-by-side signature never pulls it in.
+  const foot = String(text ?? '').indexOf('\n{foot}\n'); if (foot >= 0) return emailHtml(String(text).slice(0, foot)) + '<br><br>' + emailHtml(String(text).slice(foot + 8));
   const E = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])), out = []; let quote = [];
   const flush = () => { if (quote.length) out.push(`<blockquote style="margin:6px 0;padding:2px 0 2px 12px;border-left:3px solid #c9c9c9;color:#555">${quote.join('<br>')}</blockquote>`); quote = []; };
   String(text ?? '').replace(/[\u0001\u0002]/g, '').replace(/\r\n?/g, '\n').split('\n').forEach(l => { const m = /^>\s?(.*)$/.exec(l); if (m) quote.push(emailInline(E(m[1]))); else { flush(); const al = /^\{al:(center|right)\}(.*)$/.exec(l); out.push(al ? `<div align="${al[1]}" style="text-align:${al[1]}">${emailInline(E(al[2])) || '<br>'}</div>` : emailInline(E(l.replace(/^\{al:\w+\}/, ''))) + '<br>'); } });
@@ -38,7 +40,7 @@ function emailHtml(text) {
 }
 // The same email with the markup taken out, for mail apps that show plain text.
 function emailPlain(text) {
-  return fmtStrip(text).replace(/\{(side|mid)\}\n?/g, '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?(?:\|[sml])?\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => `${t.trim()}: ${u.replace(/^mailto:/, '')}`).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?(?:\|[sml])?\]\([^)\n]*\)/g, '$1').replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
+  return fmtStrip(text).replace(/\n\{foot\}\n/g, '\n\n').replace(/\{(side|mid)\}\n?/g, '').replace(/!\[([^\]\n]*)\]\(https:\/\/[^\s)]+\)/g, (m, alt) => alt.replace(/\|\d{2,4}$/, '')).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?(?:\|[sml])?\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => `${t.trim()}: ${u.replace(/^mailto:/, '')}`).replace(/\[button:([^\]|\n]+)(?:\|#[0-9a-fA-F]{6})?(?:\|[sml])?\]\([^)\n]*\)/g, '$1').replace(/\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g, (m, t, u) => t === u || 'mailto:' + t === u ? t : `${t} (${u.replace(/^mailto:/, '')})`)
     .replace(/\*\*([^*\s](?:[^\n]*?[^*\s])?)\*\*/g, '$1').replace(/__([^_\s](?:[^\n]*?[^_\s])?)__/g, '$1').replace(/\*([^*\s](?:[^\n]*?[^*\s])?)\*/g, '$1');
 }
 /* email-markup:end */
@@ -55,7 +57,29 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const uid = (p = 'x') => p + Math.random().toString(36).slice(2, 9);
 const endDot = s => { s = String(s == null ? '' : s).trim(); return /[.!?]$/.test(s) ? s : s + '.'; };   // ends a sentence with a name such as "Smith Co." without a second period
 const clone = o => JSON.parse(JSON.stringify(o));
-const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+const r2n = n => Math.round((Number(n) || 0) * 100) / 100;
+/* ---------- currencies ----------
+   Every amount is kept as a plain number in the studio's own currency (S.settings.currency). Inside Elevate "cents" always means that number times 100, in every
+   currency; only the payment services are told something else (stripeOut and stripeIn in worker.js). CUR_WHOLE has no smaller unit, so r2, which rounds
+   every amount of money, rounds those to whole numbers. Use r2n for a number that is not the studio's money. */
+const CUR_TOP = ['USD', 'CAD', 'GBP', 'EUR', 'AUD', 'NZD', 'CHF', 'ZAR', 'MXN', 'SGD', 'JPY'];
+const CUR_ALL = 'AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BHD BIF BMD BND BOB BRL BSD BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CVE CZK DJF DKK DOP DZD EGP ETB EUR FJD FKP GBP GEL GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL MAD MDL MGA MKD MMK MNT MOP MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SEK SGD SHP SLE SOS SRD SZL THB TJS TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VND VUV WST XAF XCD XOF XPF YER ZAR ZMW'.split(' ');
+const CUR_WHOLE = ['BIF', 'CLP', 'DJF', 'GNF', 'HUF', 'ISK', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'TWD', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'];
+const curOk = c => CUR_ALL.includes(c), curNow = () => { const c = S && S.settings && S.settings.currency; return curOk(c) ? c : 'USD'; }, curWhole = () => CUR_WHOLE.includes(curNow());
+// Roughly how many of this currency make one dollar, to the nearest 1, 10, 100... Only for limits and suggested amounts (tips, late fees), never for a price.
+const CUR_SIZE = { 10: 'CNY CZK DKK DOP EGP ETB GTQ HKD HNL MAD MDL MOP MUR MVR MXN NAD NIO NOK BWP SCR SEK SRD SZL LSL THB TWD TRY UAH UYU ZAR ZMW'.split(' '), 100: 'AFN ALL AMD BDT CVE DJF DZD GMD GYD HTG HUF INR ISK JMD JPY KES KGS KMF KZT LKR LRD MKD MZN NPR PHP PKR RSD RUB VUV XPF YER'.split(' '), 1000: 'AOA ARS BIF CDF CLP COP CRC KHR KRW MGA MMK MNT MWK NGN PYG RWF SOS TZS UGX XAF XOF'.split(' '), 10000: 'GNF IDR LAK LBP UZS VND'.split(' ') };
+const curSize = () => { const c = curNow(), k = Object.keys(CUR_SIZE).find(x => CUR_SIZE[x].includes(c)); return Number(k) || 1; };
+// PayPal and Square take fewer currencies than Stripe. A button is never shown for one they would refuse.
+const CUR_PAY = { paypal: 'AUD BRL CAD CHF CNY CZK DKK EUR GBP HKD HUF ILS JPY MXN MYR NOK NZD PHP PLN SEK SGD THB TWD USD'.split(' '), square: ['AUD', 'CAD', 'EUR', 'GBP', 'JPY', 'USD'] };
+const payTakes = k => !CUR_PAY[k] || CUR_PAY[k].includes(curNow());
+/* Where the gallery store sends prints: S.settings.store.ship is a list of country codes, or 'all'. Until the owner chooses, it is the country the currency belongs to.
+   LANDS is what Stripe's checkout can ask an address for. Stripe takes none for AS CC CU CX FM HM IR KP MH MP NF PW SY UM VI, and SD only on newer accounts. */
+const LANDS = 'AD AE AF AG AI AL AM AO AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GT GU GW GY HK HN HR HT HU ID IE IL IM IN IO IQ IS IT JE JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MO MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PY QA RE RO RS RU RW SA SB SC SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SZ TC TD TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VN VU WF WS XK YE YT ZA ZM ZW'.split(' ');
+const LAND_EU = 'AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK'.split(' '), LAND_EURO = LAND_EU.filter(c => !['CZ', 'DK', 'HU', 'PL', 'RO', 'SE'].includes(c));
+const LAND_X = { EUR: LAND_EURO, XOF: 'BF BJ CI GW ML NE SN TG'.split(' '), XAF: 'CF CG CM GA GQ TD'.split(' '), XCD: 'AG AI DM GD KN LC MS VC'.split(' '), XPF: ['NC', 'PF', 'WF'] };
+function landHome() { const c = curNow(), one = c.slice(0, 2); return LAND_X[c] || (LANDS.includes(one) ? [one] : ['US']); }   // a currency code starts with its country's code
+function shipTo() { const v = ((S.settings || {}).store || {}).ship; if (v === 'all') return LANDS; const l = Array.isArray(v) ? v.filter(c => LANDS.includes(c)) : []; return l.length ? l : landHome(); }
+const r2 = n => (curWhole() ? Math.round(Number(n) || 0) : r2n(n));
 const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => ymd(new Date());
@@ -68,6 +92,15 @@ const addDays = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return 
 const addMonths = (s, n) => { const d = pd(s), day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); return ymd(d); };
 const dayDiff = (a, b) => Math.round((pd(a) - pd(b)) / 864e5);
 const fmtD = (s, opt) => s ? pd(s).toLocaleDateString('en-US', opt || { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
+/* An event can run over several days: eventDate is the first and eventEnd (only then) the last. Everything that asks "is this day taken" goes through these.
+   A last day before the first, or more than a month on, is a leftover from a date that moved and is not used. */
+const EV_MAX = 31;
+const lastDay = p => (p && p.eventDate && p.eventEnd > p.eventDate && dayDiff(p.eventEnd, p.eventDate) < EV_MAX ? p.eventEnd : (p && p.eventDate) || '');
+const evDays = p => (p && p.eventDate ? Array.from({ length: dayDiff(lastDay(p), p.eventDate) + 1 }, (x, i) => addDays(p.eventDate, i)) : []);
+const evOn = (p, d) => !!(p && p.eventDate && d) && d >= p.eventDate && d <= lastDay(p);
+const evMeet = (a, b) => !!(a && b && a.eventDate && b.eventDate) && a.eventDate <= lastDay(b) && b.eventDate <= lastDay(a);
+const evShort = p => { const a = p.eventDate, z = lastDay(p); return z === a ? fmtD(a) : a.slice(0, 7) === z.slice(0, 7) ? `${fmtD(a, { month: 'short', day: 'numeric' })}-${Number(z.slice(8))}, ${a.slice(0, 4)}` : a.slice(0, 4) === z.slice(0, 4) ? `${fmtD(a, { month: 'short', day: 'numeric' })} to ${fmtD(z)}` : `${fmtD(a)} to ${fmtD(z)}`; };
+const evLong = p => { const a = p.eventDate, z = lastDay(p); return z === a ? fmtLong(a) : `${a.slice(0, 4) === z.slice(0, 4) ? fmtD(a, { weekday: 'long', month: 'long', day: 'numeric' }) : fmtLong(a)} to ${fmtLong(z)}`; };
 const fmtLong = s => s ? pd(s).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : 'date to be set';
 const fmtDT = iso => iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 const fmtT = iso => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
@@ -184,7 +217,7 @@ function ago(iso) {
 }
 function dur(mins) { if (mins == null) return '—'; if (mins < 60) return Math.round(mins) + ' min'; if (mins < 1440) return (mins / 60).toFixed(mins < 600 ? 1 : 0) + ' hr'; return (mins / 1440).toFixed(1) + ' days'; }
 function money(n) {
-  const v = Number(n) || 0; const whole = Math.abs(Math.round(v * 100) % 100) === 0;
+  const v = Number(n) || 0; const whole = curWhole() || Math.abs(Math.round(v * 100) % 100) === 0;
   try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: S.settings.currency || 'USD', minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 }).format(v); }
   catch (e) { return '$' + v.toFixed(whole ? 0 : 2); }
 }
